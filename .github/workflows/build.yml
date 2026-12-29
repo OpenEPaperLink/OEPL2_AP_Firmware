@@ -27,7 +27,7 @@ jobs:
         shell: bash
         run: |
           v=$(grep -oP 'define AP_FW_VERSION 0x\K[0-9A-Fa-f]{4}' platforms/esp32/main/ap.h)
-          [ "v${v^^}" = "${GITHUB_REF_NAME^^}" ] || { echo "tag $GITHUB_REF_NAME but ap.h says $v"; exit 1; }
+          t=${GITHUB_REF_NAME#v}; [ "${v^^}" = "${t^^}" ] || { echo "tag $GITHUB_REF_NAME but ap.h says $v"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: oepl2-ap
