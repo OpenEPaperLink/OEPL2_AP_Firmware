@@ -1,0 +1,28 @@
+menu "OEPL2 access point"
+    config OEPL2_LINK_UART
+        bool "Coordinator link on a hardware UART (in addition to USB serial/JTAG)"
+        default n
+        help
+            For a TCP<->UART bridge (e.g. another ESP32) or a host UART. The link is PSK-sealed end to end.
+    config OEPL2_UART_NUM
+        int "UART number"
+        depends on OEPL2_LINK_UART
+        default 1
+    config OEPL2_UART_TX
+        int "UART TX GPIO"
+        depends on OEPL2_LINK_UART
+        default 4
+    config OEPL2_UART_RX
+        int "UART RX GPIO"
+        depends on OEPL2_LINK_UART
+        default 5
+    config OEPL2_UART_BAUD
+        int "UART baud rate"
+        depends on OEPL2_LINK_UART
+        default 921600
+    config OEPL2_OEPL1
+        bool "OEPL1 bridge: hear OEPL1 tags and move them to OEPL2 (oepl1.c)"
+        default y
+        help
+            Separate from the OEPL2 engine; turn off (or drop oepl1.c) once no OEPL1 tags are left.
+endmenu

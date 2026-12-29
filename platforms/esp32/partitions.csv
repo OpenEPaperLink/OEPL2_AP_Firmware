@@ -1,0 +1,8 @@
+# OEPL2 AP, 4 MB flash: two app slots for updates over the coordinator link (ap/main/apota.c), with rollback.
+# nvs and phy_init stay where the single-app table had them, so a USB reflash keeps the AP's link key.
+# Name,   Type, SubType, Offset,   Size
+nvs,      data, nvs,     0x9000,   0x6000,
+phy_init, data, phy,     0xf000,   0x1000,
+otadata,  data, ota,     0x10000,  0x2000,
+ota_0,    app,  ota_0,   0x20000,  0x1E0000,
+ota_1,    app,  ota_1,   0x200000, 0x1E0000,

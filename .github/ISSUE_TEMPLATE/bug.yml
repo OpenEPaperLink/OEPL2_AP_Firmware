@@ -1,0 +1,61 @@
+name: AP bug
+description: Something in the access point firmware doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. The more of this you give, the faster it gets fixed. **Never paste keys:** the
+        coordinator's debug bundle already has them removed.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen
+      placeholder: "1. ...\n2. ..."
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: AP firmware, coordinator, and the tag firmware involved (all shown in the coordinator's web UI).
+      placeholder: "AP 030C (C6), coordinator 2026.12, tag oepl2-zbs243 001E"
+    validations:
+      required: true
+  - type: dropdown
+    id: chip
+    attributes:
+      label: AP chip and link
+      multiple: true
+      options: [ESP32-C6 over USB, ESP32-H2 over USB, over a UART, over a TCP-to-UART bridge]
+    validations:
+      required: true
+  - type: textarea
+    id: power
+    attributes:
+      label: Power
+      description: How the AP is powered (the computer's USB port, a hub, a power supply), and how the tags are (battery, which kind, or a supply).
+    validations:
+      required: true
+  - type: textarea
+    id: bundle
+    attributes:
+      label: Debug bundle
+      description: In the coordinator, *Settings → About → Debug bundle* (or the tag's page → *Debug bundle*). Attach the zip here.
+    validations:
+      required: true
+  - type: textarea
+    id: stats
+    attributes:
+      label: AP statistics
+      description: From *Access points* → the AP → statistics (or GET /api/aps). Especially link_bad, block waits, retries.
+  - type: textarea
+    id: log
+    attributes:
+      label: AP serial log
+      description: The AP logs on UART0 at 115200 baud (often the board's second USB connector). Paste the lines around the problem.
+      render: text
