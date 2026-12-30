@@ -1043,6 +1043,7 @@ static void engineTask(void *arg) {
 
 void engineInit(void) {
     lock = xSemaphoreCreateMutex();
+    oepl1Reserve();  // first: a 4 KB block found no room later (fragmented heap on an EFR32MG21)
     // tables sized from what is free, keeping room for the radio, link and crypto buffers
     {
         size_t freeB = halFreeHeap(), reserve = AP_HEAP_RESERVE - otaTrialMemory();  // else the tables stay smaller after an update

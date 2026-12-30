@@ -114,8 +114,30 @@ static Blk *blkFind(uint32_t imgId, uint8_t block) {
     return NULL;
 }
 
+// The 4 KB block buffers: taken at boot (oepl1Reserve, before the engine sizes its tables), else a later 4 KB
+// allocation fails on an EFR32MG21 (64 KB RAM) even with more than that free, the heap being fragmented by then.
+// Retried when an offer comes and when a tag asks for a block. Without a buffer the AP cannot fetch a block and the
+// tag would wait forever: say so.
+static bool blkAlloc(void);
+void oepl1Reserve(void) { blkAlloc(); }
+
+static bool blkAlloc(void) {
+    for (int i = 0; i < AP_OEPL1_BLOCKS; i++)
+        if (!blks[i] && (blks[i] = calloc(1, sizeof(Blk)))) blks[i]->block = -1;
+    if (blks[0] || blks[1]) return true;
+    static int64_t lastWarn;
+    int64_t now = halUs();
+    if (!lastWarn || now - lastWarn > 60000000) {
+        lastWarn = now;
+        linkLog("oepl1: no memory for a %u-byte block buffer (%u bytes free): OEPL1 updates through this AP wait",
+                (unsigned)sizeof(Blk), (unsigned)halFreeHeap());
+    }
+    return false;
+}
+
 static void need(const uint8_t *mac, uint32_t imgId, uint8_t block, const Offer *o) {
     if ((uint32_t)block * BLOCK_DATA >= o->size || blkFind(imgId, block)) return;
+    if (!blkAlloc()) return;
     Blk *b = blks[0];  // reuse the buffer not holding the block in flight
     if (blks[1] && (!b || (b->block == xs.block && b->imgId == xs.imgId))) b = blks[1];
     if (!b) return;
@@ -211,6 +233,9 @@ static void onAvailDataReq(const uint8_t *src, uint16_t dstPan, bool offerOnly) 
     d = f + h + 1;  // checksum dataVer(8) dataSize(4) dataType dataTypeArgument nextCheckIn(2)
     memset(d, 0, 16);
     if (o) {
+#ifdef OEPL1_DIAG
+        linkLog("oepl1 diag: check-in of %02x%02x answered with the firmware offer (img %lu)", src[1], src[0], (unsigned long)o->imgId);
+#endif
         memcpy(d + 1, o->ver, 8);
         wr32(d + 9, o->size);
         d[13] = DATATYPE_FW_UPDATE;
@@ -288,7 +313,14 @@ void oepl1Frame(const uint8_t *f, size_t len, int8_t rssi, uint8_t lqi, int64_t 
         off = 21;
         src = f + 13;
         pan = rd16(f + 3);
-        if (memcmp(f + 5, g_apMac, 8)) return;  // to another AP
+        if (memcmp(f + 5, g_apMac, 8)) {  // to another AP
+#ifdef OEPL1_DIAG
+            if (f[21] == P_BLOCK_REQUEST || f[21] == P_BLOCK_PARTIAL_REQUEST)
+                linkLog("oepl1 diag: block request from %02x%02x to %02x%02x..%02x%02x, not us (%02x%02x..%02x%02x)", f[14], f[13],
+                        f[12], f[11], f[6], f[5], g_apMac[7], g_apMac[6], g_apMac[1], g_apMac[0]);
+#endif
+            return;
+        }
     } else
         return;
     type = f[off];
@@ -304,6 +336,17 @@ void oepl1Frame(const uint8_t *f, size_t len, int8_t rssi, uint8_t lqi, int64_t 
         if (age < 5000) onAvailDataReq(src, rd16(f + 3), !answer);
         heard(src, type, pl, pn, rssi, lqi);
     } else if (!bcast && (type == P_BLOCK_REQUEST || type == P_BLOCK_PARTIAL_REQUEST)) {
+#ifdef OEPL1_DIAG
+        {
+            static int64_t lastDiag;
+            int64_t nowd = halUs();
+            if (age >= 7000 || nowd - lastDiag > 2000000) {
+                lastDiag = nowd;
+                linkLog("oepl1 diag: block request from %02x%02x, age %ld us, %u bytes, offer %s", src[1], src[0], (long)age,
+                        (unsigned)pn, offerFor(src) ? "yes" : "NO");
+            }
+        }
+#endif
         if (age < 7000) onBlockRequest(src, pan, pl, pn);
     } else if (!bcast && type == P_XFER_COMPLETE) {
         onXferComplete(src, pan);
@@ -332,13 +375,16 @@ bool oepl1Handle(const uint8_t *m, size_t n) {
                     for (int i = 0; i < 4 && !o; i++)
                         if (!offers[i].used) o = &offers[i];
                 if (!o) o = &offers[0];
-                for (int i = 0; i < AP_OEPL1_BLOCKS; i++)  // 8 KB, only for an AP that migrates tags: an EFR32MG21 has 64 KB in all
-                    if (!blks[i] && (blks[i] = calloc(1, sizeof(Blk)))) blks[i]->block = -1;
+                blkAlloc();  // 8 KB (4 KB on an EFR32MG21), only for an AP that migrates tags
                 o->used = true;
                 memcpy(o->mac, m + 1, 8);
                 o->imgId = rd32(m + 9);
                 o->size = size;
                 memcpy(o->ver, m + 17, 8);
+#ifdef OEPL1_DIAG
+                linkLog("oepl1 diag: offer %02x%02x for img %lu, %lu bytes, slot %d, block buffers %s", m[2], m[1],
+                        (unsigned long)o->imgId, (unsigned long)size, (int)(o - offers), blks[0] ? "ok" : "NONE");
+#endif
             }
             return true;
         case M_OEPL1_DATA:  // imageId(4) block offset(2) data

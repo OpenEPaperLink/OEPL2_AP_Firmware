@@ -13,12 +13,15 @@
 
 #if AP_OEPL1
 void oepl1Init(void);
+// at boot, before the engine sizes its tables from the free heap: the block buffers (AP_OEPL1_BLOCKS x 4 KB)
+void oepl1Reserve(void);
 // a frame on PAN 0x4447, from the engine task with the engine lock held: replies must go out within milliseconds
 void oepl1Frame(const uint8_t *f, size_t len, int8_t rssi, uint8_t lqi, int64_t rxUs);
 // M_OEPL1_* from the coordinator (engine lock held); true if it was one
 bool oepl1Handle(const uint8_t *m, size_t n);
 #else
 static inline void oepl1Init(void) {}
+static inline void oepl1Reserve(void) {}
 static inline void oepl1Frame(const uint8_t *f, size_t len, int8_t rssi, uint8_t lqi, int64_t rxUs) {}
 static inline bool oepl1Handle(const uint8_t *m, size_t n) { return false; }
 #endif
