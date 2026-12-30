@@ -9,6 +9,8 @@ A 030D build, the first with the code in `core/`, ran on a C6 and an H2 in a liv
 check-ins, images, measuring channels and answering OEPL1 tags. The ESP32's other ✅ are from 030C and were not
 repeated. Neither was power-cycled with 030D yet.
 
+The EFR32 columns are **experimental** ([what that means](../platforms/efr32/README.md#experimental)).
+
 | | ESP32-C6 | ESP32-H2 | EFR32MG24 | EFR32MG21 |
 |---|---|---|---|---|
 | Boards | any with native USB | any with native USB | Seeed XIAO MG24 | Sonoff ZB-GW03 |

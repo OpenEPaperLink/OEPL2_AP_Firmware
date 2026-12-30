@@ -8,7 +8,7 @@ Designed by **Jelmer Bruijn ([jjwbruijn](https://github.com/jjwbruijn))** and **
 
 | | |
 |---|---|
-| **Hardware** | ESP32-C6 or ESP32-H2 boards with a native USB port; EFR32MG24 and EFR32MG21 ([in development](platforms/efr32/README.md)) |
+| **Hardware** | ESP32-C6 or ESP32-H2 boards with a native USB port; EFR32MG24 and EFR32MG21: **experimental** ([limits](platforms/efr32/README.md#experimental)) |
 | **Link to the coordinator** | USB serial (default), UART, or TCP through a TCP-to-UART bridge |
 | **Radio** | IEEE 802.15.4, channel 15, 20, 25 or 26 (set by the coordinator) |
 | **Current version** | 030C ([CHANGELOG.md](CHANGELOG.md)) |
@@ -33,7 +33,7 @@ with the h2 file), then add the board in the coordinator with *USB (set up)*.
 |---|---|
 | [core/](core/) | the access point itself, shared by every platform |
 | [platforms/esp32/](platforms/esp32/) | the ESP-IDF project for the ESP32-C6 and ESP32-H2 |
-| [platforms/efr32/](platforms/efr32/) | Silicon Labs EFR32MG24 and EFR32MG21: Seeed XIAO MG24, Sonoff ZB-GW03 |
+| [platforms/efr32/](platforms/efr32/) | Silicon Labs EFR32MG24 and EFR32MG21 (experimental): Seeed XIAO MG24, Sonoff ZB-GW03 |
 | [tests/](tests/) | tests that run the core on a PC, against the coordinator's code |
 | [docs/features.md](docs/features.md) | every feature, and which platform has it |
 | [docs/porting.md](docs/porting.md) | how the core and a platform fit together, adding a platform or a board |

@@ -1,7 +1,21 @@
 # The access point on Silicon Labs EFR32
 
-For the EFR32MG21 and EFR32MG24. **In development:** see [docs/features.md](../../docs/features.md) for what was tested
-on hardware.
+For the EFR32MG21 and EFR32MG24. See [docs/features.md](../../docs/features.md) for what was tested on hardware.
+
+## Experimental
+
+**The EFR32 access points are experimental.** For a network you rely on, use an ESP32-C6 or H2. What to expect:
+
+- **EFR32MG21 (ZB-GW03): small networks only.** 64 KB of RAM leaves room for about 16 tags in the AP's table, 13
+  keys and an 8 KB image cache. More tags work, but their keys come on demand, which can cost a tag its first try.
+- **A slow link:** the ZB-GW03 talks to the coordinator over a UART at 460800 baud, through the gateway's ESP32 and
+  TCP. Every image chunk the AP doesn't have costs a round trip, so transfers are slower than over USB, and while one
+  tag's transfer runs, other tags' check-ins and scans can go unanswered (a tag may then pick a weaker AP for a while;
+  the coordinator moves it back).
+- **Fewer hours of testing** than the ESP32s, and the MG24 less than the MG21. Fixes found on the EFR32 so far: the
+  heap during an update's trial boot (030E), and the ACK timing (030F, [below](#radio-timing-acks)).
+- **Updates:** check that each AP update is confirmed (the coordinator logs "new firmware ... confirmed"). An image
+  that doesn't fit the RAM rolls back by itself, and with the same version number that is easy to miss.
 
 | board (`build.py` name) | chip | link |
 |---|---|---|
