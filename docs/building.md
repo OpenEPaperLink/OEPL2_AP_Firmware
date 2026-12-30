@@ -1,5 +1,7 @@
 # Building and flashing
 
+This page is about the ESP32-C6 and H2. The EFR32: [platforms/efr32/README.md](../platforms/efr32/README.md).
+
 ## Requirements
 
 - **ESP-IDF 6.1** ([installation](https://docs.espressif.com/projects/esp-idf/en/latest/esp32c6/get-started/index.html)).
@@ -48,3 +50,10 @@ second USB connector (the one with a USB-serial chip). The coordinator also show
 | `OEPL2_OEPL1` | on | the OEPL1 bridge ([oepl1-bridge.md](oepl1-bridge.md)) |
 
 Every build keeps the USB link, so an AP can always be recovered over USB.
+
+## Tests
+
+`tests/run.sh` runs the core as a Linux process and drives it with the coordinator's own code and simulated tags, checks
+the cryptography, and cuts the power during every flash operation of an EFR32 update. It needs gcc, Python with
+`cryptography` and `pyserial`, and a checkout of OEPL2_Coordinator (`OEPL2_COORDINATOR=<path>`, default: next to this
+repository).

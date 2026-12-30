@@ -1,6 +1,18 @@
 # Changelog
 
-The AP firmware's versions (`AP_FW_VERSION` in `platforms/esp32/main/ap.h`). Each release's notes are its section here.
+The AP firmware's versions (`AP_FW_VERSION` in `core/ap.h`). Each release's notes are its section here.
+
+## 030D (not released yet)
+
+- The access point is now in `core/`, shared by every platform; the ESP32 parts are behind `core/hal.h`.
+- Claiming: a new AP without a link key can be set up over a UART or TCP link too, in the first 10 minutes after
+  power-on (needs a coordinator that supports it).
+- EFR32MG24 and EFR32MG21 (in development).
+- Measuring channels (`SCAN`): how much energy there is on each channel, and how much 802.15.4 traffic of others, so
+  the coordinator can choose a quiet one.
+- Over a slow link (UART), the AP asked for image chunks again while they were still on their way; the copies filled the
+  link and a tag could give up on the image. It now waits as long as chunks keep arriving.
+- ZB-GW03: the UART and the bootloader run at 460800 baud; the gateway's ESPHome configuration has to match.
 
 ## 030C
 

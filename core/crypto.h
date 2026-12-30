@@ -16,3 +16,7 @@ bool ccmOpen(const uint8_t key[16], const uint8_t nonce[13], const uint8_t *aad,
              uint8_t *out);
 // plain CBC-MAC (zero IV, zero-padded last block); only for fixed-length or length-prefixed inputs
 void cbcMac(const uint8_t key[16], const uint8_t *msg, size_t len, uint8_t out[16]);
+
+void sha256(const uint8_t *d, size_t n, uint8_t out[32]);
+// X25519 (RFC 7748): out = scalar * point; point NULL = the base point (scalar -> public key)
+void x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t *point);

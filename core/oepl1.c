@@ -3,7 +3,7 @@
 // OEPL1 bridge: just enough of the OEPL1 tag protocol to see OEPL1 tags and move them to OEPL2 by an OEPL1
 // firmware update (docs/oepl1-bridge.md; OEPL2_Protocol spec/13-oepl1-bridge.md). Kept apart from the OEPL2 engine on
 // purpose: it uses only engineTx*/engineChannel, its own link records and its own buffers, and builds out with
-// CONFIG_OEPL2_OEPL1 off.
+// AP_OEPL1 0.
 //
 // Modes (M_OEPL1_CFG): 0 listen: report check-ins and pings, never answer (default). 1 answer: PONG to pings and
 // "no data" to check-ins, so tags that lost their AP associate and send full check-ins (board type, battery, fw).
@@ -12,16 +12,12 @@
 // Transfer: the tag asks for 4 KB blocks (E4/E7). A block we have goes out 20 ms after the BlockRequestAck; one we
 // don't is fetched from the coordinator first (E_OEPL1_NEED -> M_OEPL1_DATA), with a longer pleaseWait. The next
 // block is fetched ahead. One transfer at a time, as the OEPL1 AP does.
-#include "sdkconfig.h"
-#if CONFIG_OEPL2_OEPL1
+#include "hal.h"
+#if AP_OEPL1
 #include <stdlib.h>
 #include <string.h>
 
 #include "ap.h"
-#include "esp_log.h"
-#include "esp_timer.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 #include "oepl1.h"
 
 static const char *TAG = "oepl1";
@@ -67,7 +63,10 @@ typedef struct {
 static uint8_t mode;
 static uint16_t nextCheckIn = 1;  // minutes, in our "no data" answers
 static Offer offers[4];
-static Blk *blks[2];
+#ifndef AP_OEPL1_BLOCKS
+#define AP_OEPL1_BLOCKS 2
+#endif
+static Blk *blks[2];  // one stays empty with AP_OEPL1_BLOCKS 1
 static uint8_t seq;
 static TaskHandle_t task;
 
@@ -155,7 +154,7 @@ static void cancelXfer(const uint8_t *dst, uint16_t pan) {
 static void heard(const uint8_t *src, uint8_t type, const uint8_t *pl, size_t pn, int8_t rssi, uint8_t lqi) {
     static struct { uint8_t mac[8]; int64_t t; } seen[16];
     static uint8_t next;
-    int64_t now = esp_timer_get_time();
+    int64_t now = halUs();
     int slot = -1;
     for (int i = 0; i < 16; i++)
         if (!memcmp(seen[i].mac, src, 8)) {
@@ -190,14 +189,14 @@ static void onPing(const uint8_t *src, uint16_t srcPan, int64_t rxUs) {
     f[h] = P_PONG;
     f[h + 1] = engineChannel();  // the tag checks it against the channel it is probing
     int r = engineTxAt(f, h + 2, mReplyAt);
-    int64_t now = esp_timer_get_time(), d = now - rxUs;  // ping received -> our PONG sent (the tag listens 2 ms)
+    int64_t now = halUs(), d = now - rxUs;  // ping received -> our PONG sent (the tag listens 2 ms)
     pongStat.n++;
     pongStat.fail += r != 0;
     pongStat.sumUs += d;
     if (d > pongStat.maxUs) pongStat.maxUs = d;
     if (now - pongStat.lastLog > 10000000) {
-        linkLog("oepl1: %lu pongs (%lu failed), ping->pong done avg %lld us, max %lld us", (unsigned long)pongStat.n,
-                (unsigned long)pongStat.fail, pongStat.sumUs / pongStat.n, pongStat.maxUs);
+        linkLog("oepl1: %lu pongs (%lu failed), ping->pong done avg %lu us, max %lu us", (unsigned long)pongStat.n,
+                (unsigned long)pongStat.fail, (unsigned long)(pongStat.sumUs / pongStat.n), (unsigned long)pongStat.maxUs);
         memset(&pongStat, 0, sizeof(pongStat));
         pongStat.lastLog = now;
     }
@@ -226,7 +225,7 @@ static void onBlockRequest(const uint8_t *src, uint16_t pan, const uint8_t *br, 
     // blockRequest: checksum ver(8) blockId type parts(6)
     if (bn < 17 || !sumOk(br, 17)) return;
     Offer *o = offerFor(src);
-    int64_t now = esp_timer_get_time();
+    int64_t now = halUs();
     if (xs.lastReqUs && memcmp(xs.mac, src, 8) && now - xs.lastReqUs < BUSY_MS * 1000LL) {
         cancelXfer(src, pan);  // one transfer at a time: this tag tries again later
         report(src, 2, br[9], 0, 0, 0);
@@ -268,7 +267,7 @@ static void onXferComplete(const uint8_t *src, uint16_t pan) {
     if (o) {
         report(src, 1, 0, 0, 0, 0);
         o->used = false;  // done: later check-ins get "no data" (the tag applies the image and boots OEPL2)
-        ESP_LOGI(TAG, "transfer complete");
+        HAL_LOGI(TAG, "transfer complete");
     }
     if (!memcmp(xs.mac, src, 8)) xs.lastReqUs = 0;
 }
@@ -295,7 +294,7 @@ void oepl1Frame(const uint8_t *f, size_t len, int8_t rssi, uint8_t lqi, int64_t 
     type = f[off];
     const uint8_t *pl = f + off + 1;
     size_t pn = len - off - 1;
-    int64_t age = esp_timer_get_time() - rxUs;  // a reply the tag no longer listens for only costs airtime
+    int64_t age = halUs() - rxUs;  // a reply the tag no longer listens for only costs airtime
     mReplyAt = (f[0] & 0x20) ? rxUs + ACK_WAIT_US : 0;
     bool answer = mode >= 1;
     if (bcast && type == P_PING) {
@@ -318,7 +317,7 @@ bool oepl1Handle(const uint8_t *m, size_t n) {
             if (n >= 4) {
                 mode = m[1];
                 nextCheckIn = rd16(m + 2) ? rd16(m + 2) : 1;
-                ESP_LOGI(TAG, "mode %u, next check-in %u min", mode, nextCheckIn);
+                HAL_LOGI(TAG, "mode %u, next check-in %u min", mode, nextCheckIn);
             }
             return true;
         case M_OEPL1_OFFER:
@@ -333,6 +332,8 @@ bool oepl1Handle(const uint8_t *m, size_t n) {
                     for (int i = 0; i < 4 && !o; i++)
                         if (!offers[i].used) o = &offers[i];
                 if (!o) o = &offers[0];
+                for (int i = 0; i < AP_OEPL1_BLOCKS; i++)  // 8 KB, only for an AP that migrates tags: an EFR32MG21 has 64 KB in all
+                    if (!blks[i] && (blks[i] = calloc(1, sizeof(Blk)))) blks[i]->block = -1;
                 o->used = true;
                 memcpy(o->mac, m + 1, 8);
                 o->imgId = rd32(m + 9);
@@ -364,11 +365,12 @@ bool oepl1Handle(const uint8_t *m, size_t n) {
 
 // ---- burst: from its own task, one part per engine-lock round, so OEPL2 tags are still answered in between -----
 static void burstTask(void *arg) {
+    (void)arg;
     static uint8_t list[MAX_PARTS];
     for (;;) {
         ulTaskNotifyTake(pdTRUE, xs.burst ? pdMS_TO_TICKS(2) : portMAX_DELAY);
         if (!xs.burst) continue;
-        int64_t now = esp_timer_get_time();
+        int64_t now = halUs();
         Blk *b = blkFind(xs.imgId, xs.block);
         if (now > xs.deadlineUs) {  // the block did not come in time: the tag asks again
             xs.burst = false;
@@ -399,7 +401,7 @@ static void burstTask(void *arg) {
             d[1] = block;
             d[2] = p;
             memset(d + 3, 0, PART_DATA);
-            size_t o = (size_t)p * PART_DATA, avail = 4 + b->len > o ? 4 + b->len - o : 0;
+            size_t o = (size_t)p * PART_DATA, avail = 4 + (size_t)b->len > o ? 4 + b->len - o : 0;
             memcpy(d + 3, b->buf + o, avail < PART_DATA ? avail : PART_DATA);
             addSum(d, 3 + PART_DATA);
             engineTx(f, h + 1 + 3 + PART_DATA);
@@ -413,10 +415,6 @@ static void burstTask(void *arg) {
 }
 
 void oepl1Init(void) {
-    for (int i = 0; i < 2; i++) {
-        blks[i] = calloc(1, sizeof(Blk));
-        if (blks[i]) blks[i]->block = -1;
-    }
-    xTaskCreate(burstTask, "oepl1", 3072, NULL, 11, &task);
+    xTaskCreate(burstTask, "oepl1", HAL_STACK(3072), NULL, 11, &task);
 }
 #endif

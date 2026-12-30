@@ -1,21 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later (with the additional permission in LICENSE-EXCEPTION.md)
 // Copyright (c) 2026 Jelmer Bruijn (jjwbruijn) and the OEPL2 contributors
-// Coordinator link: USB serial/JTAG (and optionally a hardware UART), SLIP framing, PSK secure channel, provisioning.
+// Coordinator link: SLIP framing, PSK secure channel, provisioning and claiming (OEPL2_Protocol spec/12). The bytes
+// come from and go to the platform's ports (halLinkPorts).
 // No Wi-Fi: a C6 sharing its radio between Wi-Fi and 802.15.4 measured badly (docs/measurements.md); TCP belongs on a bridge.
+#include <stdio.h>
 #include <string.h>
 
 #include "ap.h"
 #include "crypto.h"
-#include "driver/uart.h"
-#include "driver/usb_serial_jtag.h"
-#include "esp_log.h"
-#include "esp_random.h"
-#include "esp_timer.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
-#include "freertos/task.h"
-#include "nvs.h"
-#include "sdkconfig.h"
 
 static const char *TAG = "link";
 
@@ -25,54 +17,33 @@ static const char *TAG = "link";
 #define SLIP_ESC_ESC 0xDD
 #define FRAME_MAX 1400
 
-// ---- configuration (NVS) -----------------------------------------------------------------------------------------
-static char cfgName[33];
-static uint8_t cfgPsk[16];
-static bool cfgHasPsk;
+#define CLAIM_WINDOW_S 600  // after power-on: how long an AP without a PSK can be claimed
 
-static void cfgLoad(void) {
-    nvs_handle_t h;
-    size_t n;
-    cfgName[0] = 0;
-    cfgHasPsk = false;
-    if (nvs_open("oepl2", NVS_READONLY, &h) != ESP_OK) return;
-    n = sizeof(cfgName);
-    nvs_get_str(h, "name", cfgName, &n);
-    n = sizeof(cfgPsk);
-    cfgHasPsk = nvs_get_blob(h, "psk", cfgPsk, &n) == ESP_OK && n == 16;
-    nvs_close(h);
-}
+static ApCfg cfg;
 
-static bool cfgSave(void) {
-    nvs_handle_t h;
-    if (nvs_open("oepl2", NVS_READWRITE, &h) != ESP_OK) return false;
-    nvs_erase_key(h, "ssid");  // leftovers of the Wi-Fi experiment
-    nvs_erase_key(h, "pass");
-    nvs_set_str(h, "name", cfgName);
-    if (cfgHasPsk) nvs_set_blob(h, "psk", cfgPsk, 16);
-    bool ok = nvs_commit(h) == ESP_OK;
-    nvs_close(h);
-    return ok;
-}
+// A claimed PSK that no session has confirmed yet (RAM only)
+static struct {
+    bool have, hasName;
+    uint8_t id;  // counts claims: a session opened with an older pending PSK must not commit the newer one
+    uint8_t psk[16];
+    char name[33];
+} pend;
 
 // ---- channels ----------------------------------------------------------------------------------------------------
-typedef enum { CH_USB, CH_UART } ChanKind;
-
 typedef struct {
-    ChanKind kind;
+    const HalLinkPort *port;
     uint8_t buf[FRAME_MAX];
     size_t len;
     bool esc, ovf;
     int state;  // 0 idle, 1 keys derived (waiting for SESSION), 2 established
+    bool claimed;     // the keys come from the pending PSK pend.id == claimId: SESSION commits it
+    uint8_t claimId;
     uint8_t kc2a[16], ka2c[16];
     uint32_t rxCtr, txCtr;
     bool rxAny;
 } Chan;
 
-static Chan usbChan = {.kind = CH_USB};
-#if CONFIG_OEPL2_LINK_UART
-static Chan uartChan = {.kind = CH_UART};
-#endif
+static Chan chans[AP_LINK_PORTS];
 static Chan *active;
 static SemaphoreHandle_t sendLock;
 
@@ -83,13 +54,6 @@ static uint16_t crc16(const uint8_t *d, size_t n) {
         for (int i = 0; i < 8; i++) c = (c & 0x8000) ? (c << 1) ^ 0x1021 : c << 1;
     }
     return c;
-}
-
-static void rawWrite(Chan *c, const uint8_t *p, size_t n) {
-    if (c->kind == CH_USB) usb_serial_jtag_write_bytes(p, n, pdMS_TO_TICKS(100));
-#if CONFIG_OEPL2_LINK_UART
-    else uart_write_bytes(CONFIG_OEPL2_UART_NUM, p, n);
-#endif
 }
 
 // SLIP-encode cmd|a|b|crc and write it (caller holds sendLock)
@@ -121,7 +85,7 @@ static void frameWrite(Chan *c, uint8_t cmd, const uint8_t *a, size_t alen, cons
     PUT(tail[1]);
     out[o++] = SLIP_END;
 #undef PUT
-    rawWrite(c, out, o);
+    c->port->write(out, o);
 }
 
 static void plainSend(Chan *c, uint8_t cmd, const void *p, size_t n) {
@@ -148,7 +112,7 @@ bool linkUp(void) { return active && active->state == 2; }
 
 // Serve tags only while a coordinator is demonstrably alive: it pings every 5 s. Without one (it went down, or this AP
 // was powered up on its own) the AP stays silent, so tags move to an AP that is managed.
-bool linkFresh(void) { return linkUp() && esp_timer_get_time() - lastRecordUs < (int64_t)LINK_FRESH_S * 1000000; }
+bool linkFresh(void) { return linkUp() && halUs() - lastRecordUs < (int64_t)LINK_FRESH_S * 1000000; }
 
 bool linkSend(uint8_t type, const void *a, size_t alen, const void *b, size_t blen) {
     static uint8_t msg[FRAME_MAX];
@@ -172,52 +136,121 @@ void linkLog(const char *fmt, ...) {
     va_start(ap, fmt);
     int n = vsnprintf(s, sizeof(s), fmt, ap);
     va_end(ap);
-    ESP_LOGI(TAG, "%s", s);
-    if (n > 0) linkSend(E_LOG, s, n < (int)sizeof(s) ? n : sizeof(s) - 1, NULL, 0);
+    HAL_LOGI(TAG, "%s", s);
+    if (n > 0) linkSend(E_LOG, s, (size_t)n < sizeof(s) ? (size_t)n : sizeof(s) - 1, NULL, 0);
 }
 
-static void deriveKeys(Chan *c, const uint8_t *nc, const uint8_t *ns) {
+static void deriveKeys(Chan *c, const uint8_t *psk, const uint8_t *nc, const uint8_t *ns) {
     uint8_t m[48];
     memcpy(m, "OEPL2-LINK-C2A\0\0", 16);
     memcpy(m + 16, nc, 16);
     memcpy(m + 32, ns, 16);
-    cbcMac(cfgPsk, m, 48, c->kc2a);
+    cbcMac(psk, m, 48, c->kc2a);
     memcpy(m, "OEPL2-LINK-A2C\0\0", 16);
-    cbcMac(cfgPsk, m, 48, c->ka2c);
+    cbcMac(psk, m, 48, c->ka2c);
+}
+
+// ---- provisioning ------------------------------------------------------------------------------------------------
+// The value of TLV type t in p, or NULL
+static const uint8_t *cfgTlv(const uint8_t *p, size_t n, uint8_t t, uint8_t *len) {
+    for (size_t o = 0; o + 2 <= n && o + 2 + p[o + 1] <= n; o += 2 + p[o + 1])
+        if (p[o] == t) {
+            *len = p[o + 1];
+            return p + o + 2;
+        }
+    return NULL;
+}
+
+static bool cfgName(const uint8_t *p, size_t n, char name[33]) {
+    uint8_t l;
+    const uint8_t *v = cfgTlv(p, n, 4, &l);
+    if (!v || l > 32) return false;
+    memcpy(name, v, l);
+    name[l] = 0;
+    return true;
 }
 
 static void handleConfigSet(Chan *c, const uint8_t *p, size_t n) {
-    uint8_t r[9];
-    size_t o = 0;
-    while (o + 2 <= n) {
-        uint8_t t = p[o], l = p[o + 1];
-        const uint8_t *v = p + o + 2;
-        if (o + 2 + l > n) break;
-        if (t == 3 && l == 16) { memcpy(cfgPsk, v, 16); cfgHasPsk = true; }
-        if (t == 4 && l < sizeof(cfgName)) { memcpy(cfgName, v, l); cfgName[l] = 0; }
-        o += 2 + l;
+    uint8_t r[9], l;
+    const uint8_t *v = cfgTlv(p, n, 3, &l);
+    if (v && l == 16) {
+        memcpy(cfg.psk, v, 16);
+        cfg.hasPsk = true;
+        pend.have = false;
     }
+    cfgName(p, n, cfg.name);
     memcpy(r, g_apMac, 8);
-    r[8] = cfgSave() ? 0 : 1;
+    r[8] = halCfgSave(&cfg) ? 0 : 1;
     plainSend(c, L_CONFIG_OK, r, 9);
 }
+
+static bool claimWindow(void) { return halUs() < (int64_t)CLAIM_WINDOW_S * 1000000; }
 
 static void handleConfigGet(Chan *c) {
     uint8_t r[8 + 1 + 1 + 4 + 2 + 1];
     memset(r, 0, sizeof(r));
     memcpy(r, g_apMac, 8);
-    r[8] = cfgHasPsk;
-    // r[9] (Wi-Fi state) and r[10..13] (IP) stay 0: no Wi-Fi in this firmware
+    r[8] = cfg.hasPsk;
+    r[9] = !cfg.hasPsk && claimWindow();  // claimable
+    // r[10..13] stay 0 (an IP address once)
     wr16(r + 14, AP_FW_VERSION);
     r[16] = AP_CHIP;
     plainSend(c, L_CONFIG_INFO, r, sizeof(r));
+}
+
+// CLAIM: coordPub(32) [TLVs]. Sets the PSK over any link by X25519, but only while this AP has none and shortly after
+// power-on. It stays pending until a session opened with it proves that the coordinator has it too.
+static void handleClaim(Chan *c, const uint8_t *p, size_t n) {
+    uint8_t r[8 + 1 + 32], priv[32], shared[32], h[32], z = 0;
+    static uint8_t m[11 + 32 + 8 + 32 + 32];  // "OEPL2-CLAIM" shared apMac coordPub apPub
+    if (n < 32) return;
+    memcpy(r, g_apMac, 8);
+    r[8] = cfg.hasPsk ? 1 : !claimWindow() ? 2 : 0;
+    if (!r[8]) {
+        halRandomBytes(priv, 32);
+        x25519(r + 9, priv, NULL);
+        x25519(shared, priv, p);
+        for (int i = 0; i < 32; i++) z |= shared[i];
+        if (!z) r[8] = 3;  // a public key of small order: anyone could compute the PSK
+    }
+    if (!r[8]) {
+        memcpy(m, "OEPL2-CLAIM", 11);
+        memcpy(m + 11, shared, 32);
+        memcpy(m + 43, g_apMac, 8);
+        memcpy(m + 51, p, 32);
+        memcpy(m + 83, r + 9, 32);
+        sha256(m, sizeof(m), h);
+        memcpy(pend.psk, h, 16);
+        pend.hasName = cfgName(p + 32, n - 32, pend.name);
+        pend.id++;
+        pend.have = true;
+    }
+    memset(priv, 0, sizeof(priv));
+    memset(shared, 0, sizeof(shared));
+    memset(h, 0, sizeof(h));
+    memset(m, 0, sizeof(m));
+    HAL_LOGI(TAG, "claim on %s: status %u", c->port->name, r[8]);
+    plainSend(c, L_CLAIM_OK, r, r[8] ? 9 : 41);
+}
+
+// a session under the pending PSK: the coordinator has it, so keep it
+static bool claimCommit(const Chan *c) {
+    if (cfg.hasPsk || !pend.have || pend.id != c->claimId) return false;
+    memcpy(cfg.psk, pend.psk, 16);
+    if (pend.hasName) strcpy(cfg.name, pend.name);
+    cfg.hasPsk = true;
+    memset(&pend.psk, 0, sizeof(pend.psk));
+    pend.have = false;
+    if (!halCfgSave(&cfg)) HAL_LOGE(TAG, "the claimed key could not be stored: it is lost at the next restart");
+    return true;
 }
 
 static void handleFrame(Chan *c, uint8_t *p, size_t n) {
     switch (p[0]) {
         case L_HELLO: {
             uint8_t r[1 + 8 + 16 + 2], ns[16];
-            if (n < 18 || !cfgHasPsk) {
+            const uint8_t *psk = cfg.hasPsk ? cfg.psk : pend.have ? pend.psk : NULL;
+            if (n < 18 || !psk) {
                 plainSend(c, L_ERROR, "no psk", 6);
                 return;
             }
@@ -227,8 +260,10 @@ static void handleFrame(Chan *c, uint8_t *p, size_t n) {
                 engineLinkDown();
             }
             xSemaphoreGive(sendLock);
-            esp_fill_random(ns, 16);
-            deriveKeys(c, p + 2, ns);
+            halRandomBytes(ns, 16);
+            deriveKeys(c, psk, p + 2, ns);
+            c->claimed = !cfg.hasPsk;
+            c->claimId = pend.id;
             c->rxCtr = c->txCtr = 0;
             c->rxAny = false;
             c->state = 1;
@@ -240,10 +275,13 @@ static void handleFrame(Chan *c, uint8_t *p, size_t n) {
             break;
         }
         case L_CONFIG_SET:
-            if (c->kind == CH_USB) handleConfigSet(c, p + 1, n - 1);  // provisioning: physical access only
+            if (c->port->usb) handleConfigSet(c, p + 1, n - 1);  // physical access only
             break;
         case L_CONFIG_GET:
-            if (c->kind == CH_USB) handleConfigGet(c);
+            handleConfigGet(c);
+            break;
+        case L_CLAIM:
+            handleClaim(c, p + 1, n - 1);
             break;
         case L_SEALED: {
             static uint8_t msg[FRAME_MAX];
@@ -256,24 +294,29 @@ static void handleFrame(Chan *c, uint8_t *p, size_t n) {
             uint8_t aad[5] = {L_SEALED, p[1], p[2], p[3], p[4]};
             size_t mlen = n - 5 - MIC_LEN;
             if (!ccmOpen(c->kc2a, nonce, aad, 5, p + 5, mlen, msg)) {
-                ESP_LOGW(TAG, "sealed record failed authentication");
+                HAL_LOGW(TAG, "sealed record failed authentication");
                 if (c->state == 1) c->state = 0;  // wrong PSK: the coordinator has to start over
                 return;
             }
             c->rxCtr = ctr;
             c->rxAny = true;
-            if (c == active || c->state == 1) lastRecordUs = esp_timer_get_time();
+            if (c == active || c->state == 1) lastRecordUs = halUs();
             if (c->state == 1) {
                 if (msg[0] != M_SESSION) return;
+                if (c->claimed && !claimCommit(c)) {
+                    c->state = 0;  // another claim or a key set over USB came in between
+                    return;
+                }
+                c->claimed = false;
                 xSemaphoreTake(sendLock, portMAX_DELAY);
                 if (active && active != c) active->state = 0;  // the newest coordinator session wins
                 c->state = 2;
                 active = c;
                 xSemaphoreGive(sendLock);
-                ESP_LOGI(TAG, "coordinator session on %s", c->kind == CH_USB ? "USB" : "UART");
+                HAL_LOGI(TAG, "coordinator session on %s", c->port->name);
             }
             if (msg[0] == M_SESSION) otaSessionUp();  // a new image on trial has proven it reaches the coordinator
-            if (!otaHandle(msg, mlen, c->kind == CH_USB)) engineHandle(msg, mlen);
+            if (!otaHandle(msg, mlen, c->port->usb)) engineHandle(msg, mlen);
             break;
         }
     }
@@ -308,46 +351,23 @@ static void rxBytes(Chan *c, const uint8_t *d, size_t n) {
 
 uint32_t linkBadFrames;
 
-static void usbTask(void *arg) {
-    static uint8_t in[256];
-    for (;;) {
-        int got = usb_serial_jtag_read_bytes(in, sizeof(in), portMAX_DELAY);
-        if (got > 0) rxBytes(&usbChan, in, got);
-    }
-}
-
-#if CONFIG_OEPL2_LINK_UART
-static void uartTask(void *arg) {
-    static uint8_t in[256];
-    for (;;) {
-        int got = uart_read_bytes(CONFIG_OEPL2_UART_NUM, in, sizeof(in), pdMS_TO_TICKS(20));
-        if (got > 0) rxBytes(&uartChan, in, got);
-    }
-}
-#endif
+void linkRx(int port, const uint8_t *d, size_t n) { rxBytes(&chans[port], d, n); }
 
 void linkInit(void) {
     sendLock = xSemaphoreCreateMutex();
-    cfgLoad();
-    // The driver's RX interrupt drops what does not fit in this buffer (it ignores xRingbufferSendFromISR's result).
-    // While the engine serves a block burst it holds its lock for up to ~200 ms and this task waits for it in
-    // engineHandle(), so the buffer must hold the chunks the coordinator may send meanwhile: one E_BLOCK_NEED run is
-    // up to 8 KB. 2 KB lost chunks on the H2 (a tag then waited ~250 ms for the AP to ask again)
-    usb_serial_jtag_driver_config_t uc = {.rx_buffer_size = AP_CHIP == 6 ? 16384 : 8192, .tx_buffer_size = 4096};
-    usb_serial_jtag_driver_install(&uc);
-#if CONFIG_OEPL2_LINK_UART
-    uart_config_t u = {.baud_rate = CONFIG_OEPL2_UART_BAUD, .data_bits = UART_DATA_8_BITS, .parity = UART_PARITY_DISABLE,
-                       .stop_bits = UART_STOP_BITS_1, .flow_ctrl = UART_HW_FLOWCTRL_DISABLE, .source_clk = UART_SCLK_DEFAULT};
-    uart_driver_install(CONFIG_OEPL2_UART_NUM, 4096, 4096, 0, NULL, 0);
-    uart_param_config(CONFIG_OEPL2_UART_NUM, &u);
-    uart_set_pin(CONFIG_OEPL2_UART_NUM, CONFIG_OEPL2_UART_TX, CONFIG_OEPL2_UART_RX, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
-#endif
-    ESP_LOGI(TAG, "psk %s, name '%s'", cfgHasPsk ? "set" : "NOT SET", cfgName);
+    for (int i = 0; i < AP_LINK_PORTS; i++) chans[i].port = &halLinkPorts[i];
+    halCfgLoad(&cfg);
+    halLinkInit();
+    HAL_LOGI(TAG, "psk %s, name '%s'", cfg.hasPsk ? "set" : "NOT SET", cfg.name);
 }
 
-void linkStart(void) {
-    xTaskCreate(usbTask, "usb", 4096, NULL, 9, NULL);
-#if CONFIG_OEPL2_LINK_UART
-    xTaskCreate(uartTask, "uart", 4096, NULL, 9, NULL);
-#endif
+void linkStart(void) { halLinkStart(); }
+
+void apStart(void) {
+    otaBootCheck();  // a new image on trial restarts into the old one unless a coordinator session comes up
+    engineInit();    // first: 802.15.4 up and our address known
+    linkInit();
+    engineStart();
+    linkStart();
+    HAL_LOGI("main", "OEPL2 AP %04x up (%s)", AP_FW_VERSION, apMarker);
 }

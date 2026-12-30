@@ -5,35 +5,24 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "esp_system.h"
-
 #include "ap.h"
 #include "crypto.h"
-#include "esp_ieee802154.h"
 #include "oepl1.h"
-#include "esp_log.h"
-#include "esp_mac.h"
-#include "esp_random.h"
-#include "esp_rom_sys.h"
-#include "esp_timer.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/queue.h"
-#include "freertos/semphr.h"
-#include "freertos/task.h"
 
 static const char *TAG = "engine";
 
-#define MAX_TAGS_C6 2048  // tag table: sized from free memory at boot (engineInit), at most this many
-#define MAX_TAGS_H2 1024
 #define MAX_IMGS 32       // image descriptors (small); the data lives in the chunk cache
 #define MAX_CMD 24
 #define CHUNK 1024        // the cache unit: coordinator chunks of 1 KB
-#define CHUNKS_C6 96      // chunk cache, at most (sized from free memory too)
-#define CHUNKS_H2 48
 #define READAHEAD 2       // chunks fetched ahead of a tag's transfer, so it rarely waits
 #define WAIT_MS 120       // BLOCK_WAIT: how long the tag should listen for the burst we owe it
 #define PEND_MAX_MS 1500  // a deferred BLOCK_REQ is served when its chunks arrive within this time
-#define NEED_REPEAT_MS 100  // ask the coordinator again for a chunk after this long: before the tag asks again (WAIT_MS)
+// ask the coordinator again for a chunk when none arrived for this long: before the tag asks again (WAIT_MS), but on a
+// slow link (UART) not before one chunk can make it. NEED_LOST_MS: a chunk that others overtook is lost
+#ifndef AP_NEED_REPEAT_MS
+#define AP_NEED_REPEAT_MS 100
+#endif
+#define NEED_LOST_MS (8 * AP_NEED_REPEAT_MS)
 #define KEY_ASK_MS 1000   // per tag: at most one key request (E_AUTHFAIL "no key") per second
 
 enum {  // tag <-> AP message types
@@ -110,7 +99,7 @@ static uint8_t seq;
 static int16_t paceGapQ = -1;  // benchmark override of the tag's gapQ (-1: use the tag's)
 static int8_t paceAck = -1;    // -1 tag's, 0 off, 1 on
 
-uint32_t msNow(void) { return (uint32_t)(esp_timer_get_time() / 1000) | 1; }
+uint32_t msNow(void) { return (uint32_t)(halUs() / 1000) | 1; }
 
 // ---- radio ---------------------------------------------------------------------------------------------------------
 struct rxItem {
@@ -121,40 +110,29 @@ struct rxItem {
     uint8_t f[127];
 };
 static QueueHandle_t rxq;
-static SemaphoreHandle_t txSem;
-static volatile int txResult;  // 0 ok, 1 no ack, 2 other
-static volatile uint16_t txErrHist[8];  // by esp_ieee802154_tx_error_t; [7] = transmit() refused / timeout
 
-void IRAM_ATTR esp_ieee802154_receive_done(uint8_t *frame, esp_ieee802154_frame_info_t *info) {
-    static struct rxItem it;
+static uint32_t lastServedMs;  // the last frame for us, of any tag
+// The last valid frame of a tag that uses this AP, or answer to an OEPL1 tag. Not the tags in the table: the
+// coordinator gives every AP the keys of all tags.
+static uint32_t lastTagMs;
+#define TAGS_HERE_MS (15 * 60 * 1000)
+static volatile bool away;  // measuring another channel (scan.c)
+
+bool HAL_ISR engineRxIsr(const uint8_t *f, size_t len, int8_t rssi, uint8_t lqi, int64_t us) {
+    static struct rxItem it;  // one radio, so one interrupt at a time
     BaseType_t w = pdFALSE;
-    uint8_t len = frame[0];
-    if (len >= 5 && len <= 127) {
-        it.us = esp_timer_get_time();
-        it.rssi = info->rssi;
-        it.lqi = info->lqi;
-        it.len = len - 2;
-        memcpy(it.f, frame + 1, it.len);
-        xQueueSendFromISR(rxq, &it, &w);
+    if (len < 3 || len > 125) return false;
+    if (away) {
+        scanFrame(f, len, rssi, false);
+        return false;
     }
-    esp_ieee802154_receive_handle_done(frame);
-    portYIELD_FROM_ISR(w);
-}
-
-void IRAM_ATTR esp_ieee802154_transmit_done(const uint8_t *frame, const uint8_t *ack, esp_ieee802154_frame_info_t *ai) {
-    BaseType_t w = pdFALSE;
-    if (ack) esp_ieee802154_receive_handle_done(ack);
-    txResult = 0;
-    xSemaphoreGiveFromISR(txSem, &w);
-    portYIELD_FROM_ISR(w);
-}
-
-void IRAM_ATTR esp_ieee802154_transmit_failed(const uint8_t *frame, esp_ieee802154_tx_error_t e) {
-    BaseType_t w = pdFALSE;
-    txResult = e == ESP_IEEE802154_TX_ERR_NO_ACK ? 1 : 2;
-    if (e < 7) txErrHist[e]++;
-    xSemaphoreGiveFromISR(txSem, &w);
-    portYIELD_FROM_ISR(w);
+    it.us = us;
+    it.rssi = rssi;
+    it.lqi = lqi;
+    it.len = len;
+    memcpy(it.f, f, len);
+    xQueueSendFromISR(rxq, &it, &w);
+    return w == pdTRUE;
 }
 
 // send one MAC frame (without FCS). retries: extra attempts on no-ACK / CCA failure. returns 0 ok, 1 no ack, 2 error
@@ -163,40 +141,32 @@ static volatile bool rfOn = true;  // M_RF_ENABLE: off = no transmissions, recei
 static volatile bool joinOpen = true;  // M_JOIN_OPEN: closed = JOIN_REQ of tags without a JOIN_SET entry ignored
 
 static int radioTx(const uint8_t *f, size_t len, int retries, int *attemptsUsed) {
-    static uint8_t buf[128];
-    int r = 2, a;
+    int r = HAL_TX_FAIL, a;
     if (!rfOn) {
         if (attemptsUsed) *attemptsUsed = 0;
         return 2;
     }
-    buf[0] = len + 2;
-    memcpy(buf + 1, f, len);
     for (a = 0; a <= retries; a++) {
-        xSemaphoreTake(txSem, 0);
-        if (esp_ieee802154_transmit(buf, !noCca) != ESP_OK) {
-            txErrHist[7]++;
-            r = 2;
+        r = halRadioTx(f, len, !noCca);
+        if (r == HAL_TX_REFUSED) {
+            r = HAL_TX_FAIL;
             vTaskDelay(1);
             continue;
         }
-        if (xSemaphoreTake(txSem, pdMS_TO_TICKS(30)) != pdTRUE) {
-            txErrHist[7]++;
-            r = 2;
-        }
-        else r = txResult;
-        if (r == 0) break;
-        esp_rom_delay_us(300 + esp_random() % 400);  // channel busy / no ACK: back off a little before retrying
+        if (r == HAL_TX_OK) break;
+        halDelayUs(300 + halRandom() % 400);  // channel busy / no ACK: back off a little before retrying
     }
     if (attemptsUsed) *attemptsUsed = a < retries + 1 ? a + 1 : retries + 1;
-    esp_ieee802154_receive();
+    halRadioReceive();
     return r;
 }
 
 int engineTxLocked(const uint8_t *f, size_t len) { return radioTx(f, len, 0, NULL); }
 
 int engineTxAt(const uint8_t *f, size_t len, int64_t notBeforeUs) {
-    int64_t w = notBeforeUs - esp_timer_get_time();
-    if (w > 0 && w < 5000) esp_rom_delay_us(w);
+    int64_t w = notBeforeUs - halUs();
+    lastTagMs = msNow();
+    if (w > 0 && w < 5000) halDelayUs(w);
     noCca = true;  // a reply in a tag's short listening window: on time beats a channel check
     int r = radioTx(f, len, 0, NULL);
     noCca = false;
@@ -390,10 +360,15 @@ static void copyRange(const Img *im, uint32_t off, uint32_t len, uint8_t *out) {
     }
 }
 
+static uint32_t lastChunkMs;  // when a chunk last arrived
+
 static bool needRecent(uint32_t id, uint16_t idx) {
     uint32_t now = msNow();
+    bool flowing = now - lastChunkMs < AP_NEED_REPEAT_MS;  // the link is in order: ours may be right behind this one
     for (int i = 0; i < 32; i++)
-        if (needs[i].ms && needs[i].id == id && needs[i].idx == idx && now - needs[i].ms < NEED_REPEAT_MS) return true;
+        if (needs[i].ms && needs[i].id == id && needs[i].idx == idx &&
+            now - needs[i].ms < (flowing ? NEED_LOST_MS : AP_NEED_REPEAT_MS))
+            return true;
     return false;
 }
 
@@ -447,15 +422,15 @@ void engineHandle(const uint8_t *m, size_t n) {
         case M_SESSION:
             if (n >= 15) {
                 session = rd16(m + 1);
+                scanStop();
                 txN = 0;
                 haveSession = true;
                 askedSession = false;
                 if (m[11] != channel) {
                     channel = m[11];
-                    esp_ieee802154_set_channel(channel);
-                    esp_ieee802154_receive();
+                    halRadioChannel(channel);
                 }
-                esp_ieee802154_set_txpower((int8_t)m[14]);
+                halRadioTxPower((int8_t)m[14]);
                 uint8_t r[25 + 48];
                 uint16_t nt = countTags();
                 size_t ml = strlen(apMarker);
@@ -469,16 +444,16 @@ void engineHandle(const uint8_t *m, size_t n) {
                 // fw 0303: capacity, for the coordinator's key placement
                 wr16(r + 15, maxTags);
                 wr16(r + 17, nChunks);
-                wr32(r + 19, esp_get_free_heap_size());
+                wr32(r + 19, halFreeHeap());
                 wr16(r + 23, nt);
                 if (ml > 48) ml = 48;
                 memcpy(r + 25, apMarker, ml);  // chip/link/version: which update images fit this AP
                 linkSend(E_AP_READY, r, 25 + ml, NULL, 0);
                 {
-                    int8_t p = esp_ieee802154_get_txpower();
+                    int8_t p = halRadioTxPowerGet();
                     linkSend(E_TXPOWER, &p, 1, NULL, 0);  // what the radio applied
                 }
-                ESP_LOGI(TAG, "session %u, channel %u", session, channel);
+                HAL_LOGI(TAG, "session %u, channel %u", session, channel);
             }
             break;
         case M_TAG_SET:
@@ -530,6 +505,7 @@ void engineHandle(const uint8_t *m, size_t n) {
                 if (total > 0x100000 || off % CHUNK || dl > CHUNK || off + dl > total) break;
                 Img *im = imgCreate(id, total, m[9], m[10]);
                 chunkStore(id, off / CHUNK, m + 15, dl);
+                lastChunkMs = msNow();
                 (void)im;
                 servePending(id);
             }
@@ -567,28 +543,30 @@ void engineHandle(const uint8_t *m, size_t n) {
             wr16(r + 40, countTags());
             wr16(r + 42, maxTags);
             wr16(r + 44, used);
-            wr32(r + 46, esp_get_free_heap_size());
+            wr32(r + 46, halFreeHeap());
             wr32(r + 50, linkBadFrames);  // AP fw >= 030A
             linkBadFrames = 0;
             linkSend(E_STATS, r, sizeof(r), NULL, 0);
             memset(&st, 0, sizeof(st));
             break;
         }
+        case M_SCAN:
+            scanHandle(m, n);
+            break;
         case M_JOIN_OPEN:  // the coordinator's pairing window: 0 closed, 1 open
             if (n >= 2) joinOpen = m[1] != 0;
             break;
         case M_TX_POWER:  // dBm (int8): the radio clamps it to what it can do; E_TXPOWER reports the result
             if (n >= 2) {
-                esp_ieee802154_set_txpower((int8_t)m[1]);
-                int8_t p = esp_ieee802154_get_txpower();
-                ESP_LOGI(TAG, "TX power %d dBm (asked %d)", p, (int8_t)m[1]);
+                int8_t p = halRadioTxPower((int8_t)m[1]);
+                HAL_LOGI(TAG, "TX power %d dBm (asked %d)", p, (int8_t)m[1]);
                 linkSend(E_TXPOWER, &p, 1, NULL, 0);
             }
             break;
         case M_RF_ENABLE:  // 0: stop all RF activity now (no TX, received frames dropped), 1: resume
             if (n >= 2) {
                 rfOn = m[1] != 0;
-                ESP_LOGW(TAG, "RF %s by the coordinator", rfOn ? "enabled" : "DISABLED");
+                HAL_LOGW(TAG, "RF %s by the coordinator", rfOn ? "enabled" : "DISABLED");
             }
             break;
         default:
@@ -598,7 +576,7 @@ void engineHandle(const uint8_t *m, size_t n) {
             if (n >= 3) {
                 paceGapQ = m[1] == 0xFF ? -1 : m[1];
                 paceAck = m[2] == 0xFF ? -1 : (int8_t)m[2];
-                ESP_LOGI(TAG, "pace override gapQ %d ack %d", paceGapQ, paceAck);
+                HAL_LOGI(TAG, "pace override gapQ %d ack %d", paceGapQ, paceAck);
             }
             break;
     }
@@ -610,7 +588,7 @@ void engineLinkDown(void) {
 }
 
 // ---- tag frames ----------------------------------------------------------------------------------------------------
-static void jitter(int maxMs) { vTaskDelay(pdMS_TO_TICKS(1 + esp_random() % maxMs)); }
+static void jitter(int maxMs) { vTaskDelay(pdMS_TO_TICKS(1 + halRandom() % maxMs)); }
 
 static void onJoinReq(const uint8_t *src, const struct rxItem *it, const uint8_t *pl, size_t pn) {
     uint8_t ev[10 + 16];
@@ -786,7 +764,7 @@ static void serveBlock(Tag *t, uint32_t ctr, const uint8_t *b, Img *im) {
         uint32_t waitUs = gapUs + (sent && ack ? 800 : 0);
         if (sent && waitUs) {
             if (waitUs >= 1000) vTaskDelay(pdMS_TO_TICKS(waitUs / 1000));
-            esp_rom_delay_us(waitUs % 1000);
+            halDelayUs(waitUs % 1000);
         }
         int used = 1;
         int r = radioTx(f, fl, 3, &used);  // CCA/coexistence failures are retried with or without ACK
@@ -795,7 +773,6 @@ static void serveBlock(Tag *t, uint32_t ctr, const uint8_t *b, Img *im) {
         sent++;
     }
     st.served++;
-    memset((void *)txErrHist, 0, sizeof(txErrHist));
     memcpy(ev, t->mac, 8);
     wr32(ev + 8, id);
     wr16(ev + 12, block);
@@ -892,7 +869,7 @@ static void onBlockReq(Tag *t, uint32_t ctr, const uint8_t *b, size_t bn) {
         needChunks(im, off / CHUNK, (off + len - 1) / CHUNK - off / CHUNK + 1 + READAHEAD);
     } else {
         static uint32_t lastMissId, lastMissMs;  // the coordinator answers with M_IMG_INFO and the first chunks
-        if (id != lastMissId || msNow() - lastMissMs > NEED_REPEAT_MS) {
+        if (id != lastMissId || msNow() - lastMissMs > AP_NEED_REPEAT_MS) {
             uint8_t e[12];
             memcpy(e, t->mac, 8);
             wr32(e + 8, id);
@@ -949,17 +926,19 @@ static void handleFrame(const struct rxItem *it) {
     const uint8_t *f = it->f;
     size_t len = it->len, off;
     bool bcast;
+    scanFrame(f, len, it->rssi, len >= 21 && f[1] == 0xCC && rd16(f + 3) == OEPL2_PAN && findTag(f + 13, false));
     if (!rfOn) return;
     if (len >= 18 && rd16(f + 3) == OEPL1_PAN) {  // OEPL1 tags: the separate bridge (oepl1.c)
+        lastServedMs = msNow();
         if (linkFresh()) oepl1Frame(it->f, it->len, it->rssi, it->lqi, it->us);
         return;
     }
     if (len < 16 || (f[0] & ~0x20) != 0x41 || rd16(f + 3) != OEPL2_PAN) return;
     if (!linkFresh()) {  // no live coordinator: do not serve tags at all
         static int64_t lastNote;
-        int64_t now = esp_timer_get_time();
+        int64_t now = halUs();
         if (now - lastNote > 60000000) {
-            ESP_LOGW(TAG, "no coordinator in the last %d s: ignoring tags", LINK_FRESH_S);
+            HAL_LOGW(TAG, "no coordinator in the last %d s: ignoring tags", LINK_FRESH_S);
             lastNote = now;
         }
         return;
@@ -975,6 +954,7 @@ static void handleFrame(const struct rxItem *it) {
     } else
         return;
     const uint8_t *src = f + off - 8, *dst = f + 5;
+    if (bcast || !memcmp(dst, g_apMac, 8)) lastServedMs = msNow();
     uint8_t type = f[off];
     const uint8_t *pl = f + off + 1;
     size_t pn = len - off - 1;
@@ -1026,13 +1006,31 @@ static void handleFrame(const struct rxItem *it) {
     }
     t->lastCtr = ctr;
     t->haveCtr = true;
-    t->lastActiveMs = msNow();
+    t->lastActiveMs = lastTagMs = msNow();
     if (type == T_CHECKIN) onCheckin(t, ctr, nonce, it, body, bn);
     else if (type == T_BLOCK_REQ) onBlockReq(t, ctr, body, bn);
     else if (type == T_ASSOC) onAssoc(t, ctr, it, body, bn);
 }
 
+// ---- for scan.c
+void engineLock(void) { xSemaphoreTake(lock, portMAX_DELAY); }
+void engineUnlock(void) { xSemaphoreGive(lock); }
+void engineAway(bool a) { away = a; }
+bool engineLockQuiet(uint32_t ms) {
+    for (;;) {
+        bool busy = false;
+        engineLock();
+        for (int i = 0; i < maxTags; i++) {
+            busy |= tags[i].used && tags[i].pendMs && msNow() - tags[i].pendMs <= PEND_MAX_MS;
+        }
+        if (!busy && (!lastServedMs || msNow() - lastServedMs >= ms)) return lastTagMs && msNow() - lastTagMs < TAGS_HERE_MS;
+        engineUnlock();
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+}
+
 static void engineTask(void *arg) {
+    (void)arg;
     static struct rxItem it;
     for (;;) {
         if (xQueueReceive(rxq, &it, portMAX_DELAY) == pdTRUE) {
@@ -1044,15 +1042,13 @@ static void engineTask(void *arg) {
 }
 
 void engineInit(void) {
-    uint8_t mac[8], rev[8];
     lock = xSemaphoreCreateMutex();
     // tables sized from what is free, keeping room for the radio, link and crypto buffers
     {
-        size_t freeB = esp_get_free_heap_size(), reserve = 96 * 1024;
-        int maxT = AP_CHIP == 6 ? MAX_TAGS_C6 : MAX_TAGS_H2, maxC = AP_CHIP == 6 ? CHUNKS_C6 : CHUNKS_H2;
+        size_t freeB = halFreeHeap(), reserve = AP_HEAP_RESERVE - otaTrialMemory();  // else the tables stay smaller after an update
         size_t avail = freeB > reserve ? freeB - reserve : 0;
         nChunks = avail / 2 / (CHUNK + sizeof(Chunk));
-        if (nChunks > maxC) nChunks = maxC;
+        if (nChunks > AP_MAX_CHUNKS) nChunks = AP_MAX_CHUNKS;
         if (nChunks < 8) nChunks = 8;
         chunks = calloc(nChunks, sizeof(Chunk));
         for (int i = 0; i < nChunks; i++)
@@ -1060,32 +1056,19 @@ void engineInit(void) {
                 nChunks = i;
                 break;
             }
-        avail = esp_get_free_heap_size() > reserve ? esp_get_free_heap_size() - reserve : 0;
+        avail = halFreeHeap() > reserve ? halFreeHeap() - reserve : 0;
         maxTags = avail * 3 / 4 / sizeof(Tag);  // the rest stays free (assoc buffers, join frames, link)
-        if (maxTags > maxT) maxTags = maxT;
+        if (maxTags > AP_MAX_TAGS) maxTags = AP_MAX_TAGS;
         if (maxTags < 16) maxTags = 16;
         tags = calloc(maxTags, sizeof(Tag));
-        ESP_LOGI(TAG, "tag table %d x %u bytes, chunk cache %d KB, %u bytes free", maxTags, (unsigned)sizeof(Tag),
-                 nChunks, (unsigned)esp_get_free_heap_size());
+        HAL_LOGI(TAG, "tag table %d x %u bytes, chunk cache %d KB, %u bytes free", maxTags, (unsigned)sizeof(Tag),
+                 nChunks, (unsigned)halFreeHeap());
     }
-    txSem = xSemaphoreCreateBinary();
-    rxq = xQueueCreate(32, sizeof(struct rxItem));
-    esp_ieee802154_enable();
-    esp_read_mac(mac, ESP_MAC_IEEE802154);
-    for (int i = 0; i < 8; i++) rev[7 - i] = mac[i];
-    esp_ieee802154_set_extended_address(rev);
-    esp_ieee802154_get_extended_address(g_apMac);
-    esp_ieee802154_set_short_address(0xFFFE);
-    esp_ieee802154_set_panid(OEPL2_PAN);
-    esp_ieee802154_set_promiscuous(true);  // also hear tags talking to other APs (roaming RSSI)
-    esp_ieee802154_set_coordinator(false);
-    esp_ieee802154_set_rx_when_idle(true);
-    esp_ieee802154_set_channel(channel);
-    esp_ieee802154_set_txpower(10);
-    esp_ieee802154_receive();
+    rxq = xQueueCreate(AP_RX_QUEUE, sizeof(struct rxItem));
+    halRadioInit(g_apMac, channel);  // up at once: the first session sets the coordinator's channel and TX power
 }
 
 void engineStart(void) {
     oepl1Init();
-    xTaskCreate(engineTask, "engine", 6144, NULL, 12, NULL);
+    xTaskCreate(engineTask, "engine", HAL_STACK(6144), NULL, 12, NULL);
 }

@@ -2,13 +2,13 @@
 
 ## Versions
 
-The version is `AP_FW_VERSION` in `platforms/esp32/main/ap.h` (2 bytes, written as 4 hex digits, for example `030C`),
+The version is `AP_FW_VERSION` in `core/ap.h` (2 bytes, written as 4 hex digits, for example `030C`),
 with `AP_FW_VERSION_STR` in lower case next to it. It is part of the firmware marker `OEPL2-AP/<chip>/<link>/<version>`,
 which the coordinator reads from an image.
 
 ## Making a release
 
-1. Bump `AP_FW_VERSION` and `AP_FW_VERSION_STR` in `ap.h`.
+1. Bump `AP_FW_VERSION` and `AP_FW_VERSION_STR` in `core/ap.h`.
 2. Add a section for the version to [CHANGELOG.md](../CHANGELOG.md): `## 030D`, then what changed.
 3. Commit, then tag and push: `git tag v030D && git push origin v030D`.
 

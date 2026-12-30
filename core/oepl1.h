@@ -2,16 +2,16 @@
 // Copyright (c) 2026 Jelmer Bruijn (jjwbruijn) and the OEPL2 contributors
 #pragma once
 // OEPL1 bridge (oepl1.c): hear OEPL1 tags and, when the coordinator asks, move them to OEPL2 by an OEPL1 firmware
-// update. Self-contained on purpose: drop oepl1.c (or set CONFIG_OEPL2_OEPL1 off) and these become no-ops.
+// update. Self-contained on purpose: drop oepl1.c (or set AP_OEPL1 to 0) and these become no-ops.
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#include "sdkconfig.h"
+#include "hal.h"
 
 #define OEPL1_PAN 0x4447
 
-#if CONFIG_OEPL2_OEPL1
+#if AP_OEPL1
 void oepl1Init(void);
 // a frame on PAN 0x4447, from the engine task with the engine lock held: replies must go out within milliseconds
 void oepl1Frame(const uint8_t *f, size_t len, int8_t rssi, uint8_t lqi, int64_t rxUs);
@@ -25,10 +25,9 @@ static inline bool oepl1Handle(const uint8_t *m, size_t n) { return false; }
 
 // from the engine, for oepl1.c
 int engineTxLocked(const uint8_t *f, size_t len);  // caller holds the engine lock
-// caller holds the lock: send no earlier than notBeforeUs (esp_timer), without a channel check
+// caller holds the lock: send no earlier than notBeforeUs (halUs), without a channel check
 int engineTxAt(const uint8_t *f, size_t len, int64_t notBeforeUs);
 int engineTx(const uint8_t *f, size_t len);        // takes the engine lock
-uint8_t engineChannel(void);
 
 // link records (OEPL2_Protocol spec/13-oepl1-bridge.md)
 enum {

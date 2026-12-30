@@ -8,7 +8,7 @@ Designed by **Jelmer Bruijn ([jjwbruijn](https://github.com/jjwbruijn))** and **
 
 | | |
 |---|---|
-| **Hardware** | ESP32-C6 or ESP32-H2 boards with a native USB port |
+| **Hardware** | ESP32-C6 or ESP32-H2 boards with a native USB port; EFR32MG24 and EFR32MG21 ([in development](platforms/efr32/README.md)) |
 | **Link to the coordinator** | USB serial (default), UART, or TCP through a TCP-to-UART bridge |
 | **Radio** | IEEE 802.15.4, channel 15, 20, 25 or 26 (set by the coordinator) |
 | **Current version** | 030C ([CHANGELOG.md](CHANGELOG.md)) |
@@ -31,7 +31,12 @@ with the h2 file), then add the board in the coordinator with *USB (set up)*.
 
 | path | what |
 |---|---|
+| [core/](core/) | the access point itself, shared by every platform |
 | [platforms/esp32/](platforms/esp32/) | the ESP-IDF project for the ESP32-C6 and ESP32-H2 |
+| [platforms/efr32/](platforms/efr32/) | Silicon Labs EFR32MG24 and EFR32MG21: Seeed XIAO MG24, Sonoff ZB-GW03 |
+| [tests/](tests/) | tests that run the core on a PC, against the coordinator's code |
+| [docs/features.md](docs/features.md) | every feature, and which platform has it |
+| [docs/porting.md](docs/porting.md) | how the core and a platform fit together, adding a platform or a board |
 | [docs/architecture.md](docs/architecture.md) | how the firmware works: tasks, tag table, chunk cache, pacing, the link |
 | [docs/building.md](docs/building.md) | building, flashing, configuration (UART link, OEPL1 bridge) |
 | [docs/releases.md](docs/releases.md) | versions, release files, how a release is made |
@@ -40,9 +45,6 @@ with the h2 file), then add the board in the coordinator with *USB (set up)*.
 
 The protocol it speaks (tag <-> AP and coordinator <-> AP) is specified in
 [OEPL2_Protocol](https://github.com/OpenEPaperLink/OEPL2_Protocol/tree/main/spec).
-
-More platforms (for example Silicon Labs EFR32) will get their own folder under `platforms/`; the platform-independent
-engine will then move to a shared `core/`.
 
 ## Bugs
 

@@ -12,9 +12,9 @@ rc=0
 for t in ${@:-c6 h2}; do
   if idf.py -B build-$t -D SDKCONFIG=sdkconfig.$t build > build-$t.log 2>&1; then
     echo "$t: OK, $(stat -c %s build-$t/oepl2_ap.bin) bytes"
-    grep -E "/main/.*warning" build-$t.log | sed 's/^/  /' || true
+    grep -E "/(main|core)/.*warning" build-$t.log | sed 's/^/  /' || true
   else
-    rc=1; echo "$t: FAILED (build-$t.log)"; grep -E "error|/main/.*warning" build-$t.log | head -30
+    rc=1; echo "$t: FAILED (build-$t.log)"; grep -E "error|/(main|core)/.*warning" build-$t.log | head -30
   fi
 done
 exit $rc
