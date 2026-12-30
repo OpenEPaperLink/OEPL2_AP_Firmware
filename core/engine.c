@@ -61,10 +61,11 @@ typedef struct {
 #define AP_JOIN_SLOTS 8   // tags being paired at the same time (JOIN_SET with a frame)
 #endif
 #define ASSOC_SLOT_MS 10000  // a slot whose identify did not complete is free again after this
+#define ASSOC_DONE_MS 1000   // parts arriving this soon after their identify completed are resends: ACK them all
 typedef struct {
     uint8_t mac[8];
     bool used;
-    uint32_t sinceMs;
+    uint32_t sinceMs, doneMs;  // doneMs: when this tag's identify completed (the slot is free again by then)
     uint8_t len[ASSOC_MAX_PARTS], mask, total;
     uint8_t data[ASSOC_MAX_PARTS * ASSOC_PART_MAX];
 } AssocSlot;
@@ -960,6 +961,20 @@ static void onAssoc(Tag *t, uint32_t ctr, const struct rxItem *it, const uint8_t
     if (!total || total > ASSOC_MAX_PARTS || idx >= total || dl > ASSOC_PART_MAX) return;
     uint32_t now = msNow();
     AssocSlot *a = assocFind(t->mac);
+    if (!a) {  // a part of an identify that just completed (resent because the tag missed our ACK): all received
+        for (int i = 0; i < AP_ASSOC_SLOTS; i++) {
+            AssocSlot *d = &assocSlots[i];
+            if (!d->used && d->doneMs && now - d->doneMs < ASSOC_DONE_MS && d->total == total && !memcmp(d->mac, t->mac, 8)) {
+                wr32(ack, ctr);
+                ack[4] = (1 << total) - 1;
+                ack[5] = it->rssi;
+                ack[6] = it->lqi;
+                size_t fl = sealFrame(f, t, T_ASSOC_ACK, ack, sizeof(ack), false);
+                if (fl && idx == total - 1) radioTx(f, fl, 1, NULL);
+                return;
+            }
+        }
+    }
     if (!a) {  // a free slot, or one whose identify stalled
         for (int i = 0; i < AP_ASSOC_SLOTS && !a; i++)
             if (!assocSlots[i].used || now - assocSlots[i].sinceMs > ASSOC_SLOT_MS) a = &assocSlots[i];
@@ -967,6 +982,7 @@ static void onAssoc(Tag *t, uint32_t ctr, const struct rxItem *it, const uint8_t
             memcpy(a->mac, t->mac, 8);
             a->used = true;
             a->total = 0;
+            a->doneMs = 0;
         }
     }
     if (a && (a->total != total || now - a->sinceMs > ASSOC_SLOT_MS)) {  // a new identify: no parts of an old one
@@ -1006,6 +1022,7 @@ static void onAssoc(Tag *t, uint32_t ctr, const struct rxItem *it, const uint8_t
         wr16(blob + 8, n);
         linkSend(E_ASSOC, blob, 10 + n, NULL, 0);
         a->used = false;
+        a->doneMs = now;  // a resent part in the next second is answered "all received", not taken as a new identify
     }
 }
 

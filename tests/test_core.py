@@ -280,6 +280,19 @@ class Tags(Base):
         self.assertEqual(t.rx_open(0x56)[4], 3)
         ev = self.event(aplink.E_ASSOC); self.assertEqual((ev[:8], ev[10:]), (t.mac, b"".join(parts)))
 
+    def test_identify_resend_after_done(self):
+        """The tag missed the ASSOC_ACK and sends its parts again: no second, incomplete set (the identify loop), but an
+        ACK with every part."""
+        t = self.tag(); parts = [os.urandom(80), os.urandom(20)]; time.sleep(0.1)
+        t.sealed(0x55, bytes([1, 2]) + parts[1])          # part 0 was lost: part 1 alone
+        self.assertEqual(t.rx_open(0x56)[4], 2)
+        for i, p in enumerate(parts):                      # round 2: an old tag sends both again
+            t.sealed(0x55, bytes([i, 2]) + p)
+        self.event(aplink.E_ASSOC)
+        acks = [t.rx_open(0x56)[4], t.rx_open(0x56)[4]]  # one at the completion, one for the resent last part
+        self.assertEqual(acks, [3, 3])                    # the last one the tag sees must say: all of it
+        self.none(aplink.E_ASSOC)
+
     def test_identify_slots_full(self):
         """All identify slots held by unfinished identifies: the next tag gets ASSOC_ACK mask 0 (not silence), and a
         slot frees when one of them completes."""
