@@ -28,6 +28,8 @@
 #define AP_HEAP_RESERVE (9 * 1024)  // task stacks and frame queue; the OEPL1 bridge's 4 KB block is taken before (oepl1Reserve)
 #define AP_RX_QUEUE 16
 #define AP_OEPL1_BLOCKS 1
+#define AP_ASSOC_SLOTS 2  // 2 x 800 bytes
+#define AP_JOIN_SLOTS 4   // 4 x 136 bytes
 #else  // 256 KB RAM
 #define AP_MAX_TAGS 1024
 #define AP_MAX_CHUNKS 96

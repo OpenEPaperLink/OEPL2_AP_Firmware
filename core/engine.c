@@ -47,13 +47,34 @@ typedef struct {
     uint16_t tagIval;          // the interval the tag last reported (TLV 02, sent only when it changes)
     bool used, hasKey, haveCtr;
     uint8_t cmdFlags, cmdLen, cmd[MAX_CMD];
-    uint8_t joinMode, joinLen;
-    uint8_t *joinFrame;  // the JOIN_ACCEPT frame (allocated only while pairing)
-    // ASSOC (identify) reassembly: up to 8 parts
-    uint8_t *assoc;  // ASSOC_MAX_PARTS * ASSOC_PART_MAX, allocated while a transfer is in progress
-    uint8_t assocLen[ASSOC_MAX_PARTS], assocMask, assocTotal;
+    uint8_t joinMode;  // the JOIN_ACCEPT frame itself, while pairing, is in joinSlots
     uint8_t pendReq[19];
 } Tag;
+
+// Identify reassembly and JOIN_ACCEPT frames: small pools taken at boot (engineInit), never from the heap at run
+// time. A malloc there could fail on a fragmented heap (EFR32MG21) and the AP then answered nothing: the tag sent its
+// identify at every check-in for ever, or could not pair.
+#ifndef AP_ASSOC_SLOTS
+#define AP_ASSOC_SLOTS 4  // tags sending their identify at the same moment
+#endif
+#ifndef AP_JOIN_SLOTS
+#define AP_JOIN_SLOTS 8   // tags being paired at the same time (JOIN_SET with a frame)
+#endif
+#define ASSOC_SLOT_MS 10000  // a slot whose identify did not complete is free again after this
+typedef struct {
+    uint8_t mac[8];
+    bool used;
+    uint32_t sinceMs;
+    uint8_t len[ASSOC_MAX_PARTS], mask, total;
+    uint8_t data[ASSOC_MAX_PARTS * ASSOC_PART_MAX];
+} AssocSlot;
+typedef struct {
+    uint8_t mac[8];
+    uint8_t len;  // 0: free
+    uint8_t frame[127];
+} JoinSlot;
+static AssocSlot *assocSlots;
+static JoinSlot *joinSlots;
 
 typedef struct {
     bool used;
@@ -218,9 +239,23 @@ static size_t sealFrame(uint8_t *f, const Tag *t, uint8_t type, const uint8_t *b
 }
 
 // ---- state ---------------------------------------------------------------------------------------------------------
+static AssocSlot *assocFind(const uint8_t *mac) {
+    for (int i = 0; i < AP_ASSOC_SLOTS; i++)
+        if (assocSlots[i].used && !memcmp(assocSlots[i].mac, mac, 8)) return &assocSlots[i];
+    return NULL;
+}
+
+static JoinSlot *joinFind(const uint8_t *mac) {
+    for (int i = 0; i < AP_JOIN_SLOTS; i++)
+        if (joinSlots[i].len && !memcmp(joinSlots[i].mac, mac, 8)) return &joinSlots[i];
+    return NULL;
+}
+
 static void tagClear(Tag *t) {
-    free(t->assoc);
-    free(t->joinFrame);
+    AssocSlot *a = assocFind(t->mac);
+    JoinSlot *j = joinFind(t->mac);
+    if (a) a->used = false;
+    if (j) j->len = 0;
     memset(t, 0, sizeof(*t));
 }
 
@@ -231,7 +266,7 @@ static Tag *evictOne(void) {
     for (int pass = 0; pass < 2 && !best; pass++)
         for (int i = 0; i < maxTags; i++) {
             Tag *t = &tags[i];
-            if (!pass && (t->cmdLen || t->joinMode || t->assoc || t->pendMs)) continue;
+            if (!pass && (t->cmdLen || t->joinMode || assocFind(t->mac) || t->pendMs)) continue;
             if (!best || (int32_t)(t->lastActiveMs - best->lastActiveMs) < 0) best = t;
         }
     if (best) {
@@ -522,12 +557,18 @@ void engineHandle(const uint8_t *m, size_t n) {
                 if (t) {
                     t->joinMode = m[9];
                     size_t fl = n - 10;
-                    free(t->joinFrame);
-                    t->joinFrame = NULL;
-                    t->joinLen = 0;
-                    if (fl && fl <= 127 && (t->joinFrame = malloc(fl))) {
-                        memcpy(t->joinFrame, m + 10, fl);
-                        t->joinLen = fl;
+                    JoinSlot *j = joinFind(t->mac);
+                    if (j) j->len = 0;
+                    if (fl && fl <= sizeof(j->frame)) {
+                        for (int i = 0; i < AP_JOIN_SLOTS && !j; i++)
+                            if (!joinSlots[i].len) j = &joinSlots[i];
+                        if (j) {
+                            memcpy(j->mac, t->mac, 8);
+                            memcpy(j->frame, m + 10, fl);
+                            j->len = fl;
+                        } else
+                            linkLog("join: all %d JOIN_ACCEPT slots in use: %02x%02x waits (it is told to wait)",
+                                    AP_JOIN_SLOTS, t->mac[1], t->mac[0]);
                     }
                 }
             }
@@ -603,8 +644,9 @@ static void onJoinReq(const uint8_t *src, const struct rxItem *it, const uint8_t
     linkSend(E_JOIN, ev, 10 + cp, NULL, 0);
     if (t && t->joinMode == 2) return;
     jitter(8);
-    if (t && t->joinMode == 1 && t->joinLen) {
-        radioTx(t->joinFrame, t->joinLen, 1, NULL);  // joinFrame is set whenever joinLen is
+    JoinSlot *js = t && t->joinMode == 1 ? joinFind(t->mac) : NULL;
+    if (js) {
+        radioTx(js->frame, js->len, 1, NULL);
     } else {
         uint8_t f[24];
         size_t h = header(f, src, false);
@@ -888,37 +930,54 @@ static void onAssoc(Tag *t, uint32_t ctr, const struct rxItem *it, const uint8_t
     uint8_t idx = b[0], total = b[1];
     size_t dl = bn - 2;
     if (!total || total > ASSOC_MAX_PARTS || idx >= total || dl > ASSOC_PART_MAX) return;
-    if (!t->assoc || t->assocTotal != total) {
-        if (!t->assoc) t->assoc = malloc(ASSOC_MAX_PARTS * ASSOC_PART_MAX);
-        if (!t->assoc) return;
-        t->assocMask = 0;
-        t->assocTotal = total;
+    uint32_t now = msNow();
+    AssocSlot *a = assocFind(t->mac);
+    if (!a) {  // a free slot, or one whose identify stalled
+        for (int i = 0; i < AP_ASSOC_SLOTS && !a; i++)
+            if (!assocSlots[i].used || now - assocSlots[i].sinceMs > ASSOC_SLOT_MS) a = &assocSlots[i];
+        if (a) {
+            memcpy(a->mac, t->mac, 8);
+            a->used = true;
+            a->total = 0;
+        }
     }
-    memcpy(t->assoc + idx * ASSOC_PART_MAX, b + 2, dl);
-    t->assocLen[idx] = dl;
-    t->assocMask |= 1 << idx;
+    if (a && (a->total != total || now - a->sinceMs > ASSOC_SLOT_MS)) {  // a new identify: no parts of an old one
+        a->mask = 0;
+        a->total = total;
+        a->sinceMs = now;
+    }
+    if (a) {
+        memcpy(a->data + idx * ASSOC_PART_MAX, b + 2, dl);
+        a->len[idx] = dl;
+        a->mask |= 1 << idx;
+    } else {
+        static uint32_t lastWarn;
+        if (!lastWarn || now - lastWarn > 60000) {
+            lastWarn = now;
+            linkLog("identify: all %d slots busy, %02x%02x is told to send it again", AP_ASSOC_SLOTS, t->mac[1], t->mac[0]);
+        }
+    }
+    uint8_t mask = a ? a->mask : 0;  // no slot: ASSOC_ACK with nothing received, so the tag retries (not silence)
     uint8_t all = (1 << total) - 1;
-    if (idx == total - 1 || t->assocMask == all) {  // the tag waits for our answer after its last part
+    if (idx == total - 1 || mask == all) {  // the tag waits for our answer after its last part
         wr32(ack, ctr);
-        ack[4] = t->assocMask;
+        ack[4] = mask;
         ack[5] = it->rssi;
         ack[6] = it->lqi;
         size_t fl = sealFrame(f, t, T_ASSOC_ACK, ack, sizeof(ack), false);
         if (fl) radioTx(f, fl, 1, NULL);
     }
-    if (t->assocMask == all) {
+    if (a && mask == all) {
         static uint8_t blob[10 + ASSOC_MAX_PARTS * ASSOC_PART_MAX];
         size_t n = 0;
         memcpy(blob, t->mac, 8);
         for (int i = 0; i < total; i++) {
-            memcpy(blob + 10 + n, t->assoc + i * ASSOC_PART_MAX, t->assocLen[i]);
-            n += t->assocLen[i];
+            memcpy(blob + 10 + n, a->data + i * ASSOC_PART_MAX, a->len[i]);
+            n += a->len[i];
         }
         wr16(blob + 8, n);
         linkSend(E_ASSOC, blob, 10 + n, NULL, 0);
-        free(t->assoc);
-        t->assoc = NULL;
-        t->assocMask = t->assocTotal = 0;
+        a->used = false;
     }
 }
 
@@ -1044,6 +1103,9 @@ static void engineTask(void *arg) {
 void engineInit(void) {
     lock = xSemaphoreCreateMutex();
     oepl1Reserve();  // first: a 4 KB block found no room later (fragmented heap on an EFR32MG21)
+    assocSlots = calloc(AP_ASSOC_SLOTS, sizeof(AssocSlot));
+    joinSlots = calloc(AP_JOIN_SLOTS, sizeof(JoinSlot));
+    if (!assocSlots || !joinSlots) halRestart();  // at boot, with the whole heap free: cannot happen
     // tables sized from what is free, keeping room for the radio, link and crypto buffers
     {
         size_t freeB = halFreeHeap(), reserve = AP_HEAP_RESERVE - otaTrialMemory();  // else the tables stay smaller after an update

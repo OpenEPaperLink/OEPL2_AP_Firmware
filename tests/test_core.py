@@ -280,6 +280,25 @@ class Tags(Base):
         self.assertEqual(t.rx_open(0x56)[4], 3)
         ev = self.event(aplink.E_ASSOC); self.assertEqual((ev[:8], ev[10:]), (t.mac, b"".join(parts)))
 
+    def test_identify_slots_full(self):
+        """All identify slots held by unfinished identifies: the next tag gets ASSOC_ACK mask 0 (not silence), and a
+        slot frees when one of them completes."""
+        busy = [self.tag("0000021c0a0b0d%02x" % i) for i in range(4)]  # the host build has 4 slots (AP_ASSOC_SLOTS)
+        late = self.tag("0000021c0a0b0dff"); time.sleep(0.1)
+        parts = [os.urandom(80), os.urandom(10)]
+        for t in busy:
+            t.sealed(0x55, bytes([0, 2]) + parts[0])
+        for i, p in enumerate(parts):
+            late.sealed(0x55, bytes([i, 2]) + p)
+        self.assertEqual(late.rx_open(0x56)[4], 0)
+        self.none(aplink.E_ASSOC)
+        busy[0].sealed(0x55, bytes([1, 2]) + parts[1])     # completes: its slot is free again
+        self.assertEqual(busy[0].rx_open(0x56)[4], 3); self.event(aplink.E_ASSOC)
+        for i, p in enumerate(parts):
+            late.sealed(0x55, bytes([i, 2]) + p)
+        self.assertEqual(late.rx_open(0x56)[4], 3)
+        ev = self.event(aplink.E_ASSOC); self.assertEqual((ev[:8], ev[10:]), (late.mac, b"".join(parts)))
+
     def fetch(self, t, iid, img, flags, shift, psize):
         """Fetch an image as a tag does. The coordinator side answers EV_BLOCK_NEED from img."""
         self.link.send(aplink.M_IMG_INFO, struct.pack("<IIBB", iid, len(img), 0, flags))
