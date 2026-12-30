@@ -29,6 +29,7 @@
 #define AP_RX_QUEUE 16
 #define AP_OEPL1_BLOCKS 1
 #define AP_ASSOC_SLOTS 2  // 2 x 800 bytes
+#define OTA_TRIAL_S 300   // the link runs through a gateway (TCP): the coordinator can take minutes to be back
 #define AP_JOIN_SLOTS 4   // 4 x 136 bytes
 #else  // 256 KB RAM
 #define AP_MAX_TAGS 1024

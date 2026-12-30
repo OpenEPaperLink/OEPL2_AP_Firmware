@@ -14,7 +14,9 @@
 #include "ap.h"
 
 static const char *TAG = "ota";
+#ifndef OTA_TRIAL_S
 #define OTA_TRIAL_S 120
+#endif
 #define TRIAL_STACK HAL_STACK(2048)
 
 __attribute__((used)) const char apMarker[] = AP_MARKER;
