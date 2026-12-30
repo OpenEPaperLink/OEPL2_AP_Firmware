@@ -73,6 +73,11 @@ void engineAway(bool away);  // the radio is on another channel: frames go to sc
 // scan.c: measuring channels
 void scanHandle(const uint8_t *m, size_t n);
 void scanStop(void);
+bool scanActive(void);  // a channel measurement is running (its task exists)
+// Under the engine lock: free up to n chunk-cache buffers (their data is only a cache: the coordinator sends a chunk
+// again when it is asked for) so a short-lived task fits in a small heap (the scan on an EFR32MG21). Returns the
+// number freed. The engine takes them back by itself once no scan runs.
+int engineLendChunks(int n);
 void scanFrame(const uint8_t *f, size_t len, int8_t rssi, bool known);
 
 // ota.c: firmware update over the coordinator link, with rollback

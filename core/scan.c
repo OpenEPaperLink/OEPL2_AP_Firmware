@@ -140,8 +140,15 @@ void scanHandle(const uint8_t *m, size_t n) {
     if (!req.perChannel) req.mask = 0;
     if (!req.mask || running) return;
     running = xTaskCreate(scanTask, "scan", HAL_STACK(3072), NULL, 8, NULL) == pdPASS;
+    if (!running) {  // a small heap (EFR32MG21): borrow chunk-cache buffers for the scan's stack
+        int lent = engineLendChunks(4);
+        running = lent && xTaskCreate(scanTask, "scan", HAL_STACK(3072), NULL, 8, NULL) == pdPASS;
+        if (running) linkLog("scan: %d image-cache KB lent to the measurement", lent);
+    }
     if (!running) linkLog("scan: no memory for its task: channel measurement not started");
 }
+
+bool scanActive(void) { return running; }
 
 void scanStop(void) {  // the coordinator is gone; under the engine lock
     gen++;

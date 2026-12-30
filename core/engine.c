@@ -102,6 +102,7 @@ static int maxTags;
 static Img imgs[MAX_IMGS];
 static Chunk *chunks;
 static int nChunks;
+static int lentChunks;  // buffers freed for the scan task (data NULL), taken back in chunkStore
 static Need needs[32];
 static uint8_t needNext;
 static struct { uint8_t mac[8]; uint32_t ms; } keyAsked[16];
@@ -352,15 +353,42 @@ static Chunk *chunkFind(uint32_t id, uint16_t idx) {
     return NULL;
 }
 
+int engineLendChunks(int n) {
+    int freed = 0;
+    while (freed < n && nChunks - lentChunks > 4) {  // keep a whole 4 KB block's worth
+        Chunk *c = NULL;
+        for (int i = 0; i < nChunks; i++)  // an empty one first, else the least recently used
+            if (chunks[i].data && (!c || (c->valid && (!chunks[i].valid || (int32_t)(chunks[i].lastUseMs - c->lastUseMs) < 0))))
+                c = &chunks[i];
+        if (!c) break;
+        c->valid = false;
+        free(c->data);
+        c->data = NULL;
+        lentChunks++;
+        freed++;
+    }
+    return freed;
+}
+
+static void chunksBack(void) {
+    if (!lentChunks || scanActive()) return;  // (the scan task's stack is freed a moment after it ends)
+    for (int i = 0; i < nChunks && lentChunks; i++)
+        if (!chunks[i].data) {
+            if (!(chunks[i].data = malloc(CHUNK))) return;  // not yet: the next chunk tries again
+            lentChunks--;
+        }
+}
+
 static void chunkStore(uint32_t id, uint16_t idx, const uint8_t *d, size_t len) {
+    chunksBack();
     Chunk *c = chunkFind(id, idx);
     if (!c) {
         for (int i = 0; i < nChunks && !c; i++)
-            if (!chunks[i].valid) c = &chunks[i];
+            if (!chunks[i].valid && chunks[i].data) c = &chunks[i];
         if (!c) {  // full: the least recently used chunk goes
-            c = &chunks[0];
-            for (int i = 1; i < nChunks; i++)
-                if ((int32_t)(chunks[i].lastUseMs - c->lastUseMs) < 0) c = &chunks[i];
+            for (int i = 0; i < nChunks; i++)
+                if (chunks[i].data && (!c || (int32_t)(chunks[i].lastUseMs - c->lastUseMs) < 0)) c = &chunks[i];
+            if (!c) return;  // cannot happen: at least 4 buffers are never lent
             st.chunkEvict++;
         }
     }
