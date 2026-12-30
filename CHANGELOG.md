@@ -2,6 +2,13 @@
 
 The AP firmware's versions (`AP_FW_VERSION` in `core/ap.h`). Each release's notes are its section here.
 
+## 030F (in development)
+
+- **EFR32: ACKs from 88MZ100 tags are heard:** the radio is back in receive 100 µs after sending (was 182 µs). An
+  MG21 missed most ACKs from 88MZ100 tags, sent every image part three times, and 88MZ100 firmware up to 0113 never
+  finished a transfer through it ([platforms/efr32/README.md](platforms/efr32/README.md#radio-timing-acks)).
+- EFR32: `ACK_DIAG` build option: counts image parts without an ACK and the ACK frames heard, for the coordinator log.
+
 ## 030E
 
 030D was never released: 030E has everything below.

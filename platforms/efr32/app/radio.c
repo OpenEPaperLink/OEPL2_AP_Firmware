@@ -111,7 +111,12 @@ void radioSystemInit(void) {
     static const sl_rail_ieee802154_config_t cfg = {
         // sending ACKs ourselves is paused in halRadioInit(); ACKs for our own frames are matched in onEvents()
         .ack_config = {.enable = true, .ack_timeout_us = 672, .rx_transitions = toRx, .tx_transitions = toRx},
-        .timings = {.idle_to_rx = 100, .tx_to_rx = 192 - 10, .idle_to_tx = 100, .rx_to_tx = 192},
+        // tx_to_rx: in RX well before an ACK can start. 802.15.4 sends ACKs 192 us after the frame, but some tags (88MZ100)
+        // start earlier; at 182 us mg21 missed most of their ACKs and repeated every image part
+#ifndef AP_TX_TO_RX_US
+#define AP_TX_TO_RX_US 100
+#endif
+        .timings = {.idle_to_rx = 100, .tx_to_rx = AP_TX_TO_RX_US, .idle_to_tx = 100, .rx_to_tx = 192},
         .frames_mask = SL_RAIL_IEEE802154_ACCEPT_STANDARD_FRAMES,
         .promiscuous_mode = true,  // also hear tags talking to other APs (roaming RSSI)
     };

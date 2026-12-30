@@ -114,3 +114,23 @@ enters the bootloader, for recovery over the UART.
 
 The update image: 64 bytes of header (`ImgHeader` in layout.h: `OEPL2EFR`, header size, chip, load address, size,
 SHA-256), then the application.
+
+## Radio timing: ACKs
+
+After sending a frame, the EFR32 needs a moment to switch its radio back to receiving: RAIL's `tx_to_rx`, set to
+100 µs here (`AP_TX_TO_RX_US` in `app/radio.c`). An ACK that starts before the radio is receiving again is lost. This
+is what tags have to allow for:
+
+- **ACK timing:** 802.15.4 sends an ACK 192 µs (12 symbols) after the frame it acknowledges. An ACK that starts
+  earlier than 100 µs after the AP's frame is not heard.
+- **Found on the MG21:** with 182 µs (030E and earlier), it missed about 4 out of 5 ACKs from 88MZ100 tags, whose
+  radio starts its ACK earlier than 192 µs. ZBS243 and nRF52811 tags were not affected. With 100 µs it catches about
+  3 out of 4, which is about what the link loses anyway.
+- **What it cost:** a missed ACK makes the AP send the image part again (up to three times). 88MZ100 firmware up to
+  0113 asks for ACKs when it reads its signal as weak, and its AES engine stalls while its radio answers the repeats,
+  so its transfers through an MG21 never finished. 88MZ100 0114 asks for no ACKs on image parts and retries a stalled
+  AES run.
+- **For tag firmware:** don't depend on ACKs for image parts. A tag that misses a part can ask for it again, which on
+  a good link is also faster (measured on the C6: 61440 bytes in 3.9 s without ACKs, 4.3 s with).
+
+The ESP32-C6 and H2 switch faster and caught the 88MZ100's ACKs at both settings; nothing changes for them.
