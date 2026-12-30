@@ -2,12 +2,25 @@
 
 The AP firmware's versions (`AP_FW_VERSION` in `core/ap.h`). Each release's notes are its section here.
 
-## 030D (not released yet)
+## 030E
+
+030D was never released: 030E has everything below.
+
+- **Memory:** nothing allocates memory while the AP runs any more (but the channel measurement's task). The identify
+  packet and the JOIN_ACCEPT frames come from small pools taken at boot; before, a failed allocation on a fragmented
+  heap made the AP answer nothing: a tag sent its identify at every check-in for ever, or could not pair.
+- **Identify loop fixed:** a part the tag sends again just after its identify completed gets an acknowledgement for
+  every part, instead of starting a new, incomplete set.
+- **OEPL1 migrations through an EFR32MG21** work: the bridge's 4 KB block buffer is four 1 KB pieces, taken when a
+  migration starts and given back after it (a single 4 KB piece was often not to be had).
+- **EFR32MG21 updates:** new firmware gets the whole memory reserve while it is on trial (it could not reach the
+  coordinator and rolled back); 300 s trial on the EFR32, whose link may run through a TCP gateway.
+- The channel measurement borrows image-cache buffers when the heap is too small for its task.
 
 - The access point is now in `core/`, shared by every platform; the ESP32 parts are behind `core/hal.h`.
 - Claiming: a new AP without a link key can be set up over a UART or TCP link too, in the first 10 minutes after
   power-on (needs a coordinator that supports it).
-- EFR32MG24 and EFR32MG21 (in development).
+- EFR32MG21 (ZB-GW03) and EFR32MG24 (XIAO MG24): release files for the ZB-GW03 and the XIAO MG24 boards.
 - Measuring channels (`SCAN`): how much energy there is on each channel, and how much 802.15.4 traffic of others, so
   the coordinator can choose a quiet one.
 - Over a slow link (UART), the AP asked for image chunks again while they were still on their way; the copies filled the
