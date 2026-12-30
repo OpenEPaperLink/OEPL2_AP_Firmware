@@ -1153,7 +1153,10 @@ void engineInit(void) {
     if (!assocSlots || !joinSlots) halRestart();  // at boot, with the whole heap free: cannot happen
     // tables sized from what is free, keeping room for the radio, link and crypto buffers
     {
-        size_t freeB = halFreeHeap(), reserve = AP_HEAP_RESERVE - otaTrialMemory();  // else the tables stay smaller after an update
+        // the full reserve also while new firmware is on trial (its trial task's stack comes out of it): on an EFR32MG21
+        // the old "AP_HEAP_RESERVE - otaTrialMemory()" left too little heap for the link, so no session came and every
+        // update rolled back. The tables are a little smaller until the next restart, that's all
+        size_t freeB = halFreeHeap(), reserve = AP_HEAP_RESERVE;
         size_t avail = freeB > reserve ? freeB - reserve : 0;
         nChunks = avail / 2 / (CHUNK + sizeof(Chunk));
         if (nChunks > AP_MAX_CHUNKS) nChunks = AP_MAX_CHUNKS;

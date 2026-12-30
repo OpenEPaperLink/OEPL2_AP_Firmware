@@ -30,6 +30,9 @@ enum {
 #define DATATYPE_NOUPDATE 0
 #define DATATYPE_FW_UPDATE 3
 #define BLOCK_DATA 4096
+#ifndef AP_OEPL1_AT_BOOT
+#define AP_OEPL1_AT_BOOT 1  // take the block buffers at boot (0 on the EFR32MG21: its heap can't spare them for ever)
+#endif
 #define PART_DATA 99
 #define MAX_PARTS 42
 #define WAIT_CACHED_MS 15      // pleaseWait for a block we have (0 or >= 10: smaller values underflow in the tag)
@@ -57,8 +60,31 @@ typedef struct {
     uint16_t len;         // data bytes of this block (4096, or the rest for the last one)
     uint16_t got;         // bytes received so far
     bool complete;
-    uint8_t buf[4 + BLOCK_DATA];  // OEPL1 blockData: size(2) checksum(2) data
+    uint8_t head[4];              // OEPL1 blockData: size(2) checksum(2), then the data
+    uint8_t *seg[BLOCK_DATA / 1024];  // the data in 1 KB pieces: four small allocations still fit a fragmented heap
 } Blk;
+
+static void blkRead(const Blk *b, size_t o, uint8_t *dst, size_t n) {  // bytes o.. of head + data
+    while (n) {
+        size_t k;
+        if (o < 4) {
+            k = 4 - o < n ? 4 - o : n;
+            memcpy(dst, b->head + o, k);
+        } else {
+            size_t d = o - 4, in = 1024 - (d & 1023);
+            k = in < n ? in : n;
+            memcpy(dst, b->seg[d >> 10] + (d & 1023), k);
+        }
+        o += k;
+        dst += k;
+        n -= k;
+    }
+}
+
+static void blkFree(Blk *b) {
+    for (int i = 0; i < BLOCK_DATA / 1024; i++) free(b->seg[i]);
+    free(b);
+}
 
 static uint8_t mode;
 static uint16_t nextCheckIn = 1;  // minutes, in our "no data" answers
@@ -119,20 +145,42 @@ static Blk *blkFind(uint32_t imgId, uint8_t block) {
 // Retried when an offer comes and when a tag asks for a block. Without a buffer the AP cannot fetch a block and the
 // tag would wait forever: say so.
 static bool blkAlloc(void);
-void oepl1Reserve(void) { blkAlloc(); }
+void oepl1Reserve(void) {
+    if (AP_OEPL1_AT_BOOT) blkAlloc();
+}
 
 static bool blkAlloc(void) {
     for (int i = 0; i < AP_OEPL1_BLOCKS; i++)
-        if (!blks[i] && (blks[i] = calloc(1, sizeof(Blk)))) blks[i]->block = -1;
+        if (!blks[i] && (blks[i] = calloc(1, sizeof(Blk)))) {
+            blks[i]->block = -1;
+            for (int j = 0; j < BLOCK_DATA / 1024; j++)
+                if (!(blks[i]->seg[j] = malloc(1024))) {
+                    blkFree(blks[i]);
+                    blks[i] = NULL;
+                    break;
+                }
+        }
     if (blks[0] || blks[1]) return true;
     static int64_t lastWarn;
     int64_t now = halUs();
     if (!lastWarn || now - lastWarn > 60000000) {
         lastWarn = now;
-        linkLog("oepl1: no memory for a %u-byte block buffer (%u bytes free): OEPL1 updates through this AP wait",
-                (unsigned)sizeof(Blk), (unsigned)halFreeHeap());
+        linkLog("oepl1: no memory for a 4 KB block buffer (%u bytes free): OEPL1 updates through this AP wait",
+                (unsigned)halFreeHeap());
     }
     return false;
+}
+
+// no offer left: the block buffers go back to the heap (on an AP that takes them on demand)
+static void blkIdle(void) {
+    if (AP_OEPL1_AT_BOOT) return;
+    for (int i = 0; i < 4; i++)
+        if (offers[i].used) return;
+    for (int i = 0; i < 2; i++)
+        if (blks[i]) {
+            blkFree(blks[i]);
+            blks[i] = NULL;
+        }
 }
 
 static void need(const uint8_t *mac, uint32_t imgId, uint8_t block, const Offer *o) {
@@ -292,6 +340,7 @@ static void onXferComplete(const uint8_t *src, uint16_t pan) {
     if (o) {
         report(src, 1, 0, 0, 0, 0);
         o->used = false;  // done: later check-ins get "no data" (the tag applies the image and boots OEPL2)
+        blkIdle();
         HAL_LOGI(TAG, "transfer complete");
     }
     if (!memcmp(xs.mac, src, 8)) xs.lastReqUs = 0;
@@ -369,6 +418,7 @@ bool oepl1Handle(const uint8_t *m, size_t n) {
                 uint32_t size = rd32(m + 13);
                 if (!size) {
                     if (o) o->used = false;
+                    blkIdle();
                     return true;
                 }
                 if (!o)
@@ -393,13 +443,18 @@ bool oepl1Handle(const uint8_t *m, size_t n) {
                 uint16_t off = rd16(m + 6);
                 size_t dl = n - 8;
                 if (!b || b->complete || off != b->got || off + dl > b->len) return true;
-                memcpy(b->buf + 4 + off, m + 8, dl);
+                for (size_t c = 0; c < dl;) {  // into the 1 KB pieces (the coordinator sends 1 KB-aligned records)
+                    size_t d = off + c, k = 1024 - (d & 1023);
+                    if (k > dl - c) k = dl - c;
+                    memcpy(b->seg[d >> 10] + (d & 1023), m + 8 + c, k);
+                    c += k;
+                }
                 b->got += dl;
                 if (b->got == b->len) {
                     uint16_t sum = 0;
-                    for (uint16_t i = 0; i < b->len; i++) sum += b->buf[4 + i];
-                    wr16(b->buf, b->len);
-                    wr16(b->buf + 2, sum);
+                    for (uint16_t i = 0; i < b->len; i++) sum += b->seg[i >> 10][i & 1023];
+                    wr16(b->head, b->len);
+                    wr16(b->head + 2, sum);
                     b->complete = true;
                     if (xs.burst) xTaskNotifyGive(task);
                 }
@@ -448,7 +503,7 @@ static void burstTask(void *arg) {
             d[2] = p;
             memset(d + 3, 0, PART_DATA);
             size_t o = (size_t)p * PART_DATA, avail = 4 + (size_t)b->len > o ? 4 + b->len - o : 0;
-            memcpy(d + 3, b->buf + o, avail < PART_DATA ? avail : PART_DATA);
+            blkRead(b, o, d + 3, avail < PART_DATA ? avail : PART_DATA);
             addSum(d, 3 + PART_DATA);
             engineTx(f, h + 1 + 3 + PART_DATA);
             if (xs.burst) break;  // a new request meanwhile (the tag gave up on this burst)

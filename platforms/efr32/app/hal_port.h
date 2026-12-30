@@ -25,10 +25,12 @@
 #if AP_CHIP == 21  // 64 KB RAM
 #define AP_MAX_TAGS 128
 #define AP_MAX_CHUNKS 12
-#define AP_HEAP_RESERVE (9 * 1024)  // task stacks and frame queue; the OEPL1 bridge's 4 KB block is taken before (oepl1Reserve)
+#define AP_HEAP_RESERVE (13 * 1024)  // task stacks and frame queue (~11 KB), and room for the OEPL1 block when needed
 #define AP_RX_QUEUE 16
 #define AP_OEPL1_BLOCKS 1
 #define AP_ASSOC_SLOTS 2  // 2 x 800 bytes
+#define AP_OEPL1_AT_BOOT 0  // the 4 KB OEPL1 block only when an offer comes: with it taken at boot (and the tables at their
+                            // minimum size) too little heap was left for the link, and a new image never got a session
 #define OTA_TRIAL_S 300   // the link runs through a gateway (TCP): the coordinator can take minutes to be back
 #define AP_JOIN_SLOTS 4   // 4 x 136 bytes
 #else  // 256 KB RAM
