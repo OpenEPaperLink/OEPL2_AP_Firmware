@@ -28,6 +28,10 @@ static volatile bool txWantsAck, txBusy, calNeeded;
 // In promiscuous mode RAIL doesn't recognise the ACK for a frame we sent, so its own ACK wait is not used
 static volatile bool ackWait, ackSeen;
 static volatile uint8_t ackSeq;
+#ifdef ACK_DIAG  // ACK matching diagnostics, reported to the coordinator every 10 s while ACKs go missing
+static volatile struct { uint32_t noAck, ackFrames, matched, late; uint8_t len, fcf0, fcf1, seq, want, waiting; int32_t dtUs, lateMinUs, lateMaxUs, okMaxUs; } ad;
+static volatile int64_t txSentUs;
+#endif
 static uint8_t chan = 25;
 static bool ready;
 
@@ -56,6 +60,9 @@ static void onEvents(sl_rail_handle_t h, sl_rail_events_t ev) {  // interrupt co
     if (ev & SL_RAIL_EVENT_TX_PACKET_SENT) {  // before the received frame: that may be its ACK
         trace('S', 0, txWantsAck, 0);
         if (txBusy) ackWait = txWantsAck;
+#ifdef ACK_DIAG
+        txSentUs = halUs();
+#endif
         txEnd(HAL_TX_OK, &w);
     }
     if (ev & SL_RAIL_EVENT_RX_PACKET_RECEIVED) {
@@ -70,6 +77,20 @@ static void onEvents(sl_rail_handle_t h, sl_rail_events_t ev) {  // interrupt co
             // f = length byte (with FCS), then the frame; RAIL checked and dropped the FCS
             bool ack = ackWait && pi.packet_bytes == 1 + 3 && (f[1] & 7) == 2 && f[3] == ackSeq;
             trace(ack ? 'a' : 'r', f[3], f[1], pd.rssi_dbm);
+#ifdef ACK_DIAG
+            if ((f[1] & 7) == 2) {  // any ACK frame: what it looks like and when it came, matched or not
+                ad.ackFrames++;
+                if (ack) ad.matched++;
+                ad.len = pi.packet_bytes; ad.fcf0 = f[1]; ad.fcf1 = f[2]; ad.seq = f[3]; ad.want = ackSeq;
+                ad.waiting = ackWait; ad.dtUs = (int32_t)(halUs() - txSentUs);
+                if (ack && ad.dtUs > ad.okMaxUs) ad.okMaxUs = ad.dtUs;
+                if (!ack && f[3] == ackSeq && ad.dtUs < 100000) {  // the ACK for our last frame, after we stopped waiting
+                    ad.late++;
+                    if (!ad.lateMinUs || ad.dtUs < ad.lateMinUs) ad.lateMinUs = ad.dtUs;
+                    if (ad.dtUs > ad.lateMaxUs) ad.lateMaxUs = ad.dtUs;
+                }
+            }
+#endif
             if (ack) {
                 ackWait = false;
                 ackSeen = true;
@@ -163,6 +184,19 @@ int halRadioTx(const uint8_t *f, size_t len, bool cca) {
         if (!ackSeen) xSemaphoreTake(txSem, ACK_WAIT_TICKS);  // the ACK may have come before this task ran
         r = ackSeen ? HAL_TX_OK : HAL_TX_NO_ACK;
         ackWait = false;
+#ifdef ACK_DIAG
+        if (r == HAL_TX_NO_ACK) {
+            static int64_t last;
+            ad.noAck++;
+            if (halUs() - last > 10000000) {
+                last = halUs();
+                linkLog("ackdiag: %lu no-ack, %lu ACK frames (%lu matched, max %ld us); %lu late ACKs for our frame %ld..%ld us "
+                        "after TX end; last len %u fcf %02x%02x", (unsigned long)ad.noAck, (unsigned long)ad.ackFrames,
+                        (unsigned long)ad.matched, (long)ad.okMaxUs, (unsigned long)ad.late, (long)ad.lateMinUs,
+                        (long)ad.lateMaxUs, ad.len, ad.fcf1, ad.fcf0);
+            }
+        }
+#endif
     }
 #ifdef RADIO_TRACE  // a refusal: how loud is it, and is a frame coming in?
     if (r != HAL_TX_OK) {
