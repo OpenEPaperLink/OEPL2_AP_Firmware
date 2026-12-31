@@ -2,6 +2,11 @@
 
 The AP firmware's versions (`AP_FW_VERSION` in `core/ap.h`). Each release's notes are its section here.
 
+## 0310 (in development)
+
+- **The JOIN_REQ reaches the coordinator with up to 32 bytes** (was 16): room for the model code from the tag's label
+  (JOIN_REQ flag MODEL, OEPL2_Protocol spec/14), so a coordinator can name a tag before it pairs.
+
 ## 030F
 
 - **EFR32: ACKs from 88MZ100 tags are heard:** the radio is back in receive 100 µs after sending (was 182 µs). An

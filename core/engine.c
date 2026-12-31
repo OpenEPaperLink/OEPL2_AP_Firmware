@@ -661,14 +661,14 @@ void engineLinkDown(void) {
 static void jitter(int maxMs) { vTaskDelay(pdMS_TO_TICKS(1 + halRandom() % maxMs)); }
 
 static void onJoinReq(const uint8_t *src, const struct rxItem *it, const uint8_t *pl, size_t pn) {
-    uint8_t ev[10 + 16];
+    uint8_t ev[10 + 32];  // 0310: 32 bytes of the JOIN_REQ (was 16): room for the model code (flags bit 2, spec/14)
     Tag *t = findTag(src, false);
     if (!joinOpen && !t) return;  // pairing window closed: a stranger gets no answer at all (the coordinator
                                   // announces the tags it expects with JOIN_SET, e.g. one moving over from OEPL1)
     memcpy(ev, src, 8);
     ev[8] = it->rssi;
     ev[9] = it->lqi;
-    size_t cp = pn < 16 ? pn : 16;
+    size_t cp = pn < 32 ? pn : 32;
     memcpy(ev + 10, pl, cp);
     linkSend(E_JOIN, ev, 10 + cp, NULL, 0);
     if (t && t->joinMode == 2) return;
