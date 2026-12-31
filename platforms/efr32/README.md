@@ -25,11 +25,14 @@ For the EFR32MG21 and EFR32MG24. See [docs/features.md](../../docs/features.md) 
 
 ## Building
 
-Needs Silicon Labs' `slc-cli` (with Java 21), Simplicity SDK 2026.6 and arm-none-eabi-gcc 14.2:
+Needs Silicon Labs' `slc-cli` (with Java 21), Simplicity SDK 2026.6 and arm-none-eabi-gcc 14.2. `tools.sh` fetches
+them all (Linux x86_64, about 4 GB unpacked), pinned, from Silicon Labs' and Arm's download sites:
 
 ```sh
-export SISDK=<sdk> GCC_DIR=<compiler directory> SLC=<slc>
+./tools.sh ~/silabs
+T=~/silabs; export SLC=$T/slc-cli/slc SISDK=$T/sdk GCC_DIR=$T/gcc PATH=$T/java21/jre/bin:$PATH
 python3 build.py                # every board, or: python3 build.py zb-gw03
+./release.sh                    # every board, and the release files in dist/ (what CI attaches to a release)
 ```
 
 In `out/<board>/`:

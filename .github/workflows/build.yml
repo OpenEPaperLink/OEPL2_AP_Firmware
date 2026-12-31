@@ -33,9 +33,30 @@ jobs:
           name: oepl2-ap
           path: platforms/esp32/dist/
 
+  efr32:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/silabs
+          key: efr32-tools-${{ hashFiles('platforms/efr32/tools.sh') }}
+      - name: Tools (Silicon Labs slc-cli, Java 21, Simplicity SDK; Arm GCC)
+        run: platforms/efr32/tools.sh ~/silabs
+      - name: Build the EFR32 boards, release files
+        run: |
+          T=~/silabs
+          export SLC=$T/slc-cli/slc SISDK=$T/sdk GCC_DIR=$T/gcc PATH=$T/java21/jre/bin:$PATH
+          platforms/efr32/release.sh
+          ! grep -hE "(core|efr32)/.*warning" platforms/efr32/out/*/build.log | grep -v /gen
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oepl2-ap-efr32
+          path: platforms/efr32/dist/
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, efr32]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -43,6 +64,22 @@ jobs:
         with:
           name: oepl2-ap
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: oepl2-ap-efr32
+          path: efr32
+      - name: One manifest for both
+        run: |
+          python3 - <<'PY'
+          import json, os, shutil
+          m = json.load(open("dist/manifest.json"))
+          e = json.load(open("efr32/manifest.json"))
+          for f in e["files"]:
+              shutil.copy(os.path.join("efr32", f["url"]), "dist")
+          m["files"] += e["files"]
+          json.dump(m, open("dist/manifest.json", "w"), indent=1)
+          PY
+          ls -l dist
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
