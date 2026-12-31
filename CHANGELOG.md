@@ -2,6 +2,16 @@
 
 The AP firmware's versions (`AP_FW_VERSION` in `core/ap.h`). Each release's notes are its section here.
 
+## 0311
+
+- **Fixed: tags losing their key on an AP with a small tag table** (EFR32MG21: 16). When the table was full, the AP
+  dropped the tag it had heard from least recently, and a tag that only passed by (a scan from a tag that lives on
+  another AP gets its key on demand) counted as recent. So every scan could push out a tag that lives on this AP,
+  which then needed its key again at its next check-in: with enough tags a tag could lose its key between every two
+  check-ins, and one never finished a firmware update. Now a tag that checked in, asked for a block or sent its
+  identify here within three of its intervals is evicted only when the table holds nothing else; visitors push
+  out each other first.
+
 ## 0310
 
 - **The JOIN_REQ reaches the coordinator with up to 32 bytes** (was 16): room for the model code from the tag's label

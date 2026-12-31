@@ -9,8 +9,8 @@
 
 #include "hal.h"
 
-#define AP_FW_VERSION 0x0310
-#define AP_FW_VERSION_STR "0310"  // keep in step: part of the firmware marker below
+#define AP_FW_VERSION 0x0311
+#define AP_FW_VERSION_STR "0311"  // keep in step: part of the firmware marker below
 // Marker found in the image by the AP (before accepting an update) and by the coordinator (to list firmware files)
 #define AP_MARKER "OEPL2-AP/" AP_CHIP_NAME "/" AP_LINK_DESC "/" AP_FW_VERSION_STR
 #define OEPL2_PAN 0x4F32

@@ -45,6 +45,7 @@ typedef struct {
     uint8_t ka[16];
     uint32_t lastCtr;
     uint32_t lastActiveMs;     // last valid frame or TAG_SET: the least recent one is evicted when the table is full
+    uint32_t lastHomeMs;       // last CHECKIN, BLOCK_REQ or identify through this AP (0: none): the tag lives here
     uint32_t lastHeardReportMs;
     uint32_t pendMs, pendCtr;  // a BLOCK_REQ deferred until its chunks arrive (pendMs 0: none)
     uint16_t cmdSeq, interval;
@@ -265,14 +266,31 @@ static void tagClear(Tag *t) {
     memset(t, 0, sizeof(*t));
 }
 
-// The table is full: drop the tag that has been quiet longest, preferring one with nothing pending for it. The
-// coordinator hears of it (E_TAG_EVICTED) and gives the key back when the tag shows up again (key on demand).
+// A tag that checked in here within three of its intervals (90 s at least, 2 h at most) lives on this AP. Tags that
+// only passed by (a scan from another AP's tag, a key given on demand for one DISCOVER) don't.
+static bool livesHere(const Tag *t, uint32_t now) {
+    if (!t->lastHomeMs) return false;
+    uint32_t ival = t->tagIval ? t->tagIval : t->interval;
+    uint32_t win = 3 * ival * 1000;
+    if (win < 90000) win = 90000;
+    if (win > 7200000) win = 7200000;
+    return now - t->lastHomeMs < win;
+}
+
+// The table is full: drop the tag that has been quiet longest, preferring one that doesn't live here and then one with
+// nothing pending for it. Without the first rule, on a small table (EFR32MG21: 16) every scan by another AP's tag
+// pushed out a tag that lives here, which then needed its key again at its next check-in, and so on: a tag could
+// lose its key between every two check-ins and never finish a firmware update. The coordinator hears of an eviction
+// (E_TAG_EVICTED) and gives the key back when the tag shows up again (key on demand).
 static Tag *evictOne(void) {
     Tag *best = NULL;
-    for (int pass = 0; pass < 2 && !best; pass++)
+    uint32_t now = msNow();
+    for (int pass = 0; pass < 3 && !best; pass++)
         for (int i = 0; i < maxTags; i++) {
             Tag *t = &tags[i];
-            if (!pass && (t->cmdLen || t->joinMode || assocFind(t->mac) || t->pendMs)) continue;
+            bool busy = t->cmdLen || t->joinMode || assocFind(t->mac) || t->pendMs;
+            if (pass == 0 && (busy || livesHere(t, now))) continue;
+            if (pass == 1 && busy) continue;
             if (!best || (int32_t)(t->lastActiveMs - best->lastActiveMs) < 0) best = t;
         }
     if (best) {
@@ -1128,6 +1146,7 @@ static void handleFrame(const struct rxItem *it) {
     t->lastCtr = ctr;
     t->haveCtr = true;
     t->lastActiveMs = lastTagMs = msNow();
+    if (type == T_CHECKIN || type == T_BLOCK_REQ || type == T_ASSOC) t->lastHomeMs = lastTagMs | 1;  // (never 0)
     if (type == T_CHECKIN) onCheckin(t, ctr, nonce, it, body, bn);
     else if (type == T_BLOCK_REQ) onBlockReq(t, ctr, body, bn);
     else if (type == T_ASSOC) onAssoc(t, ctr, it, body, bn);

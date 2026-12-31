@@ -380,6 +380,19 @@ class SmallTags(Tags):
         self.link.send(aplink.M_TAG_SET, t.mac + t.ka + bytes(4)); time.sleep(0.1)
         t.sealed(0x57, b"\0"); self.assertIsNotNone(t.rx_open(0x52))
 
+    def test_tags_that_live_here_survive_visitors(self):
+        # 12 tags check in here; then 20 other tags' keys arrive (scans from tags that live on other APs, key on
+        # demand). The table holds 16: the visitors push out each other, not the 12
+        home = [self.tag("0000021c0a0c%04x" % (0x100 + i)) for i in range(12)]
+        for t in home:
+            t.sealed(0x57, b"\0"); self.assertIsNotNone(t.rx(types=[0x06, 0x52]))
+        for i in range(20):
+            self.link.send(aplink.M_TAG_SET, bytes.fromhex("0000021c0a0d%04x" % (0x100 + i)) + bytes(16) + bytes(4))
+        time.sleep(0.3)
+        for t in home:
+            t.sealed(0x57, b"\0")
+            self.assertIsNotNone(t.rx(types=[0x06, 0x52]), "%s lost its key to a visitor" % t.mac.hex())
+
 
 class Scan(Base):
     """M_SCAN. In the host build channel 20 is loud half of the time, and frames arrive whatever the channel."""
