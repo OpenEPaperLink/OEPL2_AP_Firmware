@@ -2,7 +2,7 @@
 
 The AP firmware's versions (`AP_FW_VERSION` in `core/ap.h`). Each release's notes are its section here.
 
-## 0310 (in development)
+## 0310
 
 - **The JOIN_REQ reaches the coordinator with up to 32 bytes** (was 16): room for the model code from the tag's label
   (JOIN_REQ flag MODEL, OEPL2_Protocol spec/14), so a coordinator can name a tag before it pairs.
