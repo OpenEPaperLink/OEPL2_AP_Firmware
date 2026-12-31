@@ -31,6 +31,7 @@ them all (Linux x86_64, about 4 GB unpacked), pinned, from Silicon Labs' and Arm
 ```sh
 ./tools.sh ~/silabs
 T=~/silabs; export SLC=$T/slc-cli/slc SISDK=$T/sdk GCC_DIR=$T/gcc PATH=$T/java21/jre/bin:$PATH
+export SLC_TOOL_PATHS=$T/python:$T/java21:$T/slc-cli
 python3 build.py                # every board, or: python3 build.py zb-gw03
 ./release.sh                    # every board, and the release files in dist/ (what CI attaches to a release)
 ```

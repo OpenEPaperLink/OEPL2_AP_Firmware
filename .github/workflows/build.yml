@@ -47,6 +47,7 @@ jobs:
         run: |
           T=~/silabs
           export SLC=$T/slc-cli/slc SISDK=$T/sdk GCC_DIR=$T/gcc PATH=$T/java21/jre/bin:$PATH
+          export SLC_TOOL_PATHS=$T/python:$T/java21:$T/slc-cli
           platforms/efr32/release.sh
           ! grep -hE "(core|efr32)/.*warning" platforms/efr32/out/*/build.log | grep -v /gen
       - uses: actions/upload-artifact@v4

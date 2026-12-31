@@ -7,6 +7,8 @@ Needs Silicon Labs' slc-cli (with Java 21) and Simplicity SDK 2026.6, and arm-no
   SLC      the slc program            (default: slc on the PATH)
   SISDK    the SDK directory
   GCC_DIR  the compiler's directory   (the one with bin/ in it)
+  SLC_TOOL_PATHS  the adapter packs' folders (Python, Java), separated by ':'. Without them slc may use the SDK's own
+           packs, which have no Python, and every template generator fails ("did not properly register")
 Per board, in out/<board>/:
   oepl2-ap-<chip>-<link>-<version>.bin          for an update over the coordinator link
   oepl2-ap-<chip>-<link>-<version>-full.gbl     stage2 + application for the Gecko bootloader (XMODEM). Clears the settings
@@ -80,7 +82,8 @@ def make(slcp, name, gen, device, sdk, gcc, log, ours=""):
     with open(os.path.join(gen, name + ".slcp"), "w") as f:
         f.write(slcp)
     run([os.environ.get("SLC", "slc"), "generate", "--project-file", os.path.join(gen, name + ".slcp"), "--export-destination", gen, "--with", device,
-         "--sdk", sdk, "--trust-totality", "--new-project", "--output-type", "makefile", "--toolchain", "toolchain_gcc"], log)
+         "--sdk", sdk, "--trust-totality", "--new-project", "--output-type", "makefile", "--toolchain", "toolchain_gcc",
+         *("--tool-path=" + t for t in os.environ.get("SLC_TOOL_PATHS", "").split(os.pathsep) if t)], log)
     with open(os.path.join(gen, name + ".project.mak"), "a") as f:
         f.write(ours)
     run(["make", "-C", gen, "-f", name + ".Makefile", "-j%d" % min(os.cpu_count(), 8), "release", "ARM_GCC_DIR=" + gcc], log)

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later (with the additional permission in LICENSE-EXCEPTION.md)
 # Fetch what build.py needs into one directory (Linux x86_64), from the makers' public download sites, pinned:
 #   tools.sh <dir>        then: export SLC=<dir>/slc-cli/slc SISDK=<dir>/sdk GCC_DIR=<dir>/gcc PATH=<dir>/java21/jre/bin:$PATH
+#                               SLC_TOOL_PATHS=<dir>/python:<dir>/java21:<dir>/slc-cli
 # The CI caches <dir>. Needs curl, unzip and xz.
 set -euo pipefail
 D=${1:?usage: tools.sh <dir>}
