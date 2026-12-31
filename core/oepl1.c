@@ -471,13 +471,20 @@ static void burstTask(void *arg) {
     for (;;) {
         ulTaskNotifyTake(pdTRUE, xs.burst ? pdMS_TO_TICKS(2) : portMAX_DELAY);
         if (!xs.burst) continue;
+        // blks[], offers and xs belong to the engine lock: the link task changes them (oepl1Handle), and blkIdle()
+        // frees the blocks when an offer is withdrawn. Taken for each look and each frame, not across the burst.
+        engineLock();
         int64_t now = halUs();
         Blk *b = blkFind(xs.imgId, xs.block);
         if (now > xs.deadlineUs) {  // the block did not come in time: the tag asks again
             xs.burst = false;
+            engineUnlock();
             continue;
         }
-        if (now < xs.atUs || !b || !b->complete) continue;
+        if (now < xs.atUs || !b || !b->complete) {
+            engineUnlock();
+            continue;
+        }
         xs.burst = false;
         // the requested parts (only those the block has), then repeated, up to twice their number (max 42)
         uint8_t nParts = (4 + b->len + PART_DATA - 1) / PART_DATA, req = 0, frames, n = 0;
@@ -493,9 +500,17 @@ static void burstTask(void *arg) {
                 if (xs.parts[c / 8] & (1 << (c % 8))) list[n++] = c;
         int16_t late = (int16_t)((now - xs.atUs) / 1000);
         uint8_t mac[8], block = xs.block;
+        uint32_t imgId = xs.imgId;
         memcpy(mac, xs.mac, 8);
+        engineUnlock();
         for (uint8_t i = 0; i < frames; i++) {
             uint8_t f[127], p = list[i];
+            engineLock();
+            b = blkFind(imgId, block);  // still there? (withdrawn meanwhile: freed)
+            if (!b || !b->complete || xs.burst) {
+                engineUnlock();
+                break;  // gone, or a new request meanwhile (the tag gave up on this burst)
+            }
             size_t h = hdr(f, mac, xs.pan);
             f[h] = P_BLOCK_PART;
             uint8_t *d = f + h + 1;  // checksum blockId blockPart data(99)
@@ -505,13 +520,15 @@ static void burstTask(void *arg) {
             size_t o = (size_t)p * PART_DATA, avail = 4 + (size_t)b->len > o ? 4 + b->len - o : 0;
             blkRead(b, o, d + 3, avail < PART_DATA ? avail : PART_DATA);
             addSum(d, 3 + PART_DATA);
-            engineTx(f, h + 1 + 3 + PART_DATA);
-            if (xs.burst) break;  // a new request meanwhile (the tag gave up on this burst)
+            engineTxLocked(f, h + 1 + 3 + PART_DATA);
+            engineUnlock();
         }
+        engineLock();
         report(mac, 0, block, req, frames, late);
         // the next block, ahead of its request
         Offer *o = offerFor(mac);
         if (o) need(mac, o->imgId, block + 1, o);
+        engineUnlock();
     }
 }
 

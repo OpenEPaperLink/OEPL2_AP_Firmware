@@ -93,6 +93,7 @@ int8_t halRadioEnergy(void) {  // frames are not received meanwhile
 
 int halRadioTx(const uint8_t *f, size_t len, bool cca) {
     static uint8_t buf[128];
+    if (len > 125) return HAL_TX_REFUSED;  // 127 with the FCS: longer overruns buf and isn't a valid PHR
     buf[0] = len + 2;
     memcpy(buf + 1, f, len);
     xSemaphoreTake(txSem, 0);
@@ -174,7 +175,8 @@ void halLinkInit(void) {
 #if CONFIG_OEPL2_LINK_UART
     uart_config_t u = {.baud_rate = CONFIG_OEPL2_UART_BAUD, .data_bits = UART_DATA_8_BITS, .parity = UART_PARITY_DISABLE,
                        .stop_bits = UART_STOP_BITS_1, .flow_ctrl = UART_HW_FLOWCTRL_DISABLE, .source_clk = UART_SCLK_DEFAULT};
-    uart_driver_install(CONFIG_OEPL2_UART_NUM, 4096, 4096, 0, NULL, 0);
+    // the same receive room as USB: one E_BLOCK_NEED run (up to 8 KB) can arrive while the reader waits for the engine
+    uart_driver_install(CONFIG_OEPL2_UART_NUM, AP_CHIP == 6 ? 16384 : 8192, 4096, 0, NULL, 0);
     uart_param_config(CONFIG_OEPL2_UART_NUM, &u);
     uart_set_pin(CONFIG_OEPL2_UART_NUM, CONFIG_OEPL2_UART_TX, CONFIG_OEPL2_UART_RX, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
 #endif

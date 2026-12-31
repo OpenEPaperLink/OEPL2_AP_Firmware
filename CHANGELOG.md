@@ -6,6 +6,15 @@ The AP firmware's versions (`AP_FW_VERSION` in `core/ap.h`). Each release's note
 
 - **The JOIN_REQ reaches the coordinator with up to 32 bytes** (was 16): room for the model code from the tag's label
   (JOIN_REQ flag MODEL, OEPL2_Protocol spec/14), so a coordinator can name a tag before it pairs.
+- Fixed (code review): on a board with two link ports, frames from both were decrypted into one shared buffer at
+  once; they're now handled one at a time.
+- Fixed: the OEPL1 burst read its block without the engine lock, so a withdrawn offer could free it mid-burst (MG21).
+- Fixed: a JOIN_ACCEPT of 126-127 bytes was taken but can't be sent (125 at most): refused with a log line; the ESP32
+  radio refuses frames over 125 bytes (one of 127 overran its buffer).
+- The MG21 asks for at most 5 chunks at once (its link's receive ring holds 6 KB); an ESP32 with the UART link gets
+  as much receive room as over USB.
+- Authentication-failure reports are limited to 20 a second in all: forged frames can't flood the link.
+- The EFR32 build tools check the Simplicity SDK's sha256 too.
 
 ## 030F
 

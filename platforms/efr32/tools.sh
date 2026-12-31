@@ -38,7 +38,9 @@ if [ ! -d sdk/platform_core ]; then
     # hashes, so this URL names exactly these bytes.
     S=https://conan.silabs.net/v2/conans/simplicity-sdk/$SDK_VERSION/silabs/_
     S=$S/revisions/01d3aa603a2e4de672a78e22a49af1d2/packages/d174c6c754e8f78a6f4119a6c96fdf96988f562b
-    curl -fsSL --retry 3 -o sdk.tgz "$S/revisions/6282063cc48b077ae94090d823619e99/files/conan_package.tgz"
+    # (and checked here like the rest: the revision ids are the server's word; sha256 taken 2026-12-31, 836731093 bytes)
+    get "$S/revisions/6282063cc48b077ae94090d823619e99/files/conan_package.tgz" \
+        fdf73bfb67c722c1654a73a86559d38a330e4dfc0fba580531c32b311793c192 sdk.tgz
     rm -rf sdk && mkdir sdk && tar -xzf sdk.tgz -C sdk && rm sdk.tgz
 fi
 echo "tools in $D: SDK $SDK_VERSION, $(gcc/bin/arm-none-eabi-gcc --version | head -1)"

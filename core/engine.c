@@ -15,6 +15,9 @@ static const char *TAG = "engine";
 #define MAX_CMD 24
 #define CHUNK 1024        // the cache unit: coordinator chunks of 1 KB
 #define READAHEAD 2       // chunks fetched ahead of a tag's transfer, so it rarely waits
+#if AP_CHIP == 21
+#define NEED_MAX 5  // MG21: the link's receive ring holds 6 KB; 5 chunks cover a 4 KB block, without read-ahead
+#endif
 #define WAIT_MS 120       // BLOCK_WAIT: how long the tag should listen for the burst we owe it
 #define PEND_MAX_MS 1500  // a deferred BLOCK_REQ is served when its chunks arrive within this time
 // ask the coordinator again for a chunk when none arrived for this long: before the tag asks again (WAIT_MS), but on a
@@ -24,6 +27,7 @@ static const char *TAG = "engine";
 #endif
 #define NEED_LOST_MS (8 * AP_NEED_REPEAT_MS)
 #define KEY_ASK_MS 1000   // per tag: at most one key request (E_AUTHFAIL "no key") per second
+#define AUTHFAIL_PER_S 20 // all E_AUTHFAIL together (forged frames from random MACs pass the per-tag limit), burst 40
 
 enum {  // tag <-> AP message types
     T_JOIN_REQ = 0x01, T_JOIN_WAIT = 0x02, T_DISCOVER = 0x03, T_PART_AUTH = 0x05, T_BLOCK_WAIT = 0x07,
@@ -440,6 +444,9 @@ static bool needRecent(uint32_t id, uint16_t idx) {
 static void needChunks(const Img *im, uint16_t first, uint16_t count) {
     uint16_t last = (im->total + CHUNK - 1) / CHUNK;
     if (first + count > last) count = first < last ? last - first : 0;
+#ifdef NEED_MAX
+    if (count > NEED_MAX) count = NEED_MAX;  // what arrives at once must fit the receive ring (the rest: asked later)
+#endif
     for (uint16_t i = 0; i < count;) {
         uint16_t c = first + i;
         if (chunkFind(im->id, c) || needRecent(im->id, c)) {
@@ -588,7 +595,8 @@ void engineHandle(const uint8_t *m, size_t n) {
                     size_t fl = n - 10;
                     JoinSlot *j = joinFind(t->mac);
                     if (j) j->len = 0;
-                    if (fl && fl <= sizeof(j->frame)) {
+                    if (fl > 125) HAL_LOGW(TAG, "JOIN_SET: a %u-byte frame doesn't fit a radio frame (125)", (unsigned)fl);
+                    if (fl && fl <= 125 && fl <= sizeof(j->frame)) {  // 127 less the FCS
                         for (int i = 0; i < AP_JOIN_SLOTS && !j; i++)
                             if (!joinSlots[i].len) j = &joinSlots[i];
                         if (j) {
@@ -1099,6 +1107,15 @@ static void handleFrame(const struct rxItem *it) {
     }
     if (reason == 1 && !keyAskOk(src)) return;  // a key request for this tag is already on its way
     if (reason) {
+        static uint32_t tokens = 2 * AUTHFAIL_PER_S, refillMs;
+        uint32_t now = msNow();
+        if (now - refillMs >= 1000 / AUTHFAIL_PER_S) {
+            uint32_t add = (now - refillMs) / (1000 / AUTHFAIL_PER_S);
+            tokens = tokens + add > 2 * AUTHFAIL_PER_S ? 2 * AUTHFAIL_PER_S : tokens + add;
+            refillMs = now;
+        }
+        if (!tokens) return;  // a flood: the link and the engine stay free for real tags
+        tokens--;
         uint8_t ev[14];
         if (reason == 1) st.keyAsk++;  // "no key": the coordinator answers with TAG_SET (key on demand)
         memcpy(ev, src, 8);

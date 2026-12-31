@@ -45,6 +45,11 @@ typedef struct {
 
 static Chan chans[AP_LINK_PORTS];
 static Chan *active;
+// One frame at a time over all ports: handleFrame's buffers (msg, the claim's m, x25519's state) are static, and
+// with two ports two reader tasks would decrypt into them at once
+#if AP_LINK_PORTS > 1
+static SemaphoreHandle_t rxLock;
+#endif
 static SemaphoreHandle_t sendLock;
 
 static uint16_t crc16(const uint8_t *d, size_t n) {
@@ -351,10 +356,21 @@ static void rxBytes(Chan *c, const uint8_t *d, size_t n) {
 
 uint32_t linkBadFrames;
 
-void linkRx(int port, const uint8_t *d, size_t n) { rxBytes(&chans[port], d, n); }
+void linkRx(int port, const uint8_t *d, size_t n) {
+#if AP_LINK_PORTS > 1
+    xSemaphoreTake(rxLock, portMAX_DELAY);
+    rxBytes(&chans[port], d, n);
+    xSemaphoreGive(rxLock);
+#else
+    rxBytes(&chans[port], d, n);
+#endif
+}
 
 void linkInit(void) {
     sendLock = xSemaphoreCreateMutex();
+#if AP_LINK_PORTS > 1
+    rxLock = xSemaphoreCreateMutex();
+#endif
     for (int i = 0; i < AP_LINK_PORTS; i++) chans[i].port = &halLinkPorts[i];
     halCfgLoad(&cfg);
     halLinkInit();
