@@ -2,7 +2,7 @@
 
 The AP firmware's versions (`AP_FW_VERSION` in `core/ap.h`). Each release's notes are its section here.
 
-## 030F (in development)
+## 030F
 
 - **EFR32: ACKs from 88MZ100 tags are heard:** the radio is back in receive 100 µs after sending (was 182 µs). An
   MG21 missed most ACKs from 88MZ100 tags, sent every image part three times, and 88MZ100 firmware up to 0113 never
