@@ -22,6 +22,15 @@ jobs:
           cd platforms/esp32
           ./release.sh
           ! grep -E "/(main|core)/.*warning" build-*.log
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: platformio-${{ hashFiles('platforms/s3bridge/platformio.ini') }}
+      - name: Build the S3 firmware of S3+C6 APs (needs the c6u image above), release files
+        shell: bash
+        run: |
+          python3 -m venv /tmp/pio && /tmp/pio/bin/pip install -q platformio
+          PIO=/tmp/pio/bin/pio platforms/s3bridge/release.sh
       - name: Check the tag against ap.h
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
