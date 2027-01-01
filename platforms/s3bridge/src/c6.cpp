@@ -253,15 +253,19 @@ bool c6FlashStart() {
 
 void c6Begin() {
     consoleBegin();
-    c6Reset();
     Preferences p;
     p.begin("oepl2br", true);
     String done = p.getString("c6ver", "");
     p.end();
     if (done.length()) {
+        // the C6 runs on (this firmware restarting, e.g. after its own update, doesn't cut the radio's session);
+        // its console shows what it runs at its next start or session
         logLine("c6: OEPL2 AP written before (%s); updates come over the link", done.c_str());
+        c6.state = C6_RUNNING;
+        c6.version = done;
         return;
     }
+    c6Reset();
     // the first start after the move from OEPL1: does the C6 run OEPL2 already (e.g. flashed by hand)?
     uint32_t t0 = millis();
     while (c6.state != C6_RUNNING && millis() - t0 < 4000) {

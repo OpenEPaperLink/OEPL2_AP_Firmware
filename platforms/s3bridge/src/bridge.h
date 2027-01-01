@@ -11,8 +11,8 @@
 #pragma once
 #include <Arduino.h>
 
-#define BRIDGE_VERSION 0x0001
-#define BRIDGE_VERSION_STR "0001"
+#define BRIDGE_VERSION 0x0002
+#define BRIDGE_VERSION_STR "0002"
 // Lets a coordinator tell this firmware from others (like the OEPL2-AP marker of the AP firmware)
 #define BRIDGE_MARKER "OEPL2-BRIDGE/s3/" BRIDGE_BOARD "/" BRIDGE_VERSION_STR
 #define LINK_PORT 6638

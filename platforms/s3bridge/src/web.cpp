@@ -88,13 +88,29 @@ static void otaTask(void *arg) {
     bool ok = false;
     if (code == HTTP_CODE_OK && Update.begin(j->size)) {
         if (j->md5.length()) Update.setMD5(j->md5.c_str());
-        Update.onProgress([](size_t done, size_t total) { ota.percent = total ? done * 100 / total : 0; });
+        // our own loop, not Update.writeStream(): that one spins while it waits for data, and the task watchdog
+        // stopped the firmware halfway through a download (the idle task got no time)
         WiFiClient &s = http.getStream();
-        uint32_t t0 = millis();
-        while (!s.available() && s.connected() && millis() - t0 < 10000) delay(10);
-        size_t n = Update.writeStream(s);
-        ok = n == j->size && Update.end(true);
-        ota.msg = ok ? "done: restarting" : String("failed: ") + Update.errorString();
+        static uint8_t buf[2048];
+        size_t got = 0;
+        uint32_t last = millis();
+        while (got < j->size && millis() - last < 15000) {
+            int a = s.available();
+            if (a <= 0) {
+                if (!s.connected()) break;
+                delay(5);
+                continue;
+            }
+            int n = s.read(buf, a < (int)sizeof buf ? a : sizeof buf);
+            if (n <= 0) continue;
+            if (Update.write(buf, n) != (size_t)n) break;
+            got += n;
+            last = millis();
+            ota.percent = got * 100 / j->size;
+            delay(1);
+        }
+        ok = got == j->size && Update.end(true);
+        ota.msg = ok ? "done: restarting" : String("failed: ") + (got == j->size ? Update.errorString() : "the download stopped");
     } else {
         ota.msg = code == HTTP_CODE_OK ? String("failed: ") + Update.errorString() : "download failed: HTTP " + String(code);
     }
@@ -115,7 +131,7 @@ static void handleUpdateOta() {
         return;
     }
     OtaJob *j = new OtaJob{web.arg("url"), web.arg("md5"), (size_t)web.arg("size").toInt()};
-    xTaskCreatePinnedToCore(otaTask, "ota", 8192, j, 4, NULL, 0);
+    xTaskCreatePinnedToCore(otaTask, "ota", 8192, j, 2, NULL, 1);
     web.send(200, "text/plain", "In progress");
 }
 
@@ -126,8 +142,14 @@ static void handleUploadData() {
         ota.msg = "receiving " + u.filename;
         if (!Update.begin(UPDATE_SIZE_UNKNOWN)) ota.msg = String("failed: ") + Update.errorString();
     } else if (u.status == UPLOAD_FILE_WRITE) {
-        if (Update.write(u.buf, u.currentSize) != u.currentSize) ota.msg = String("failed: ") + Update.errorString();
-        ota.percent = 0;
+        // the first bytes must be an ESP32-S3 application (magic E9, chip id 9): a radio image or anything else is
+        // refused before it is written
+        if (u.totalSize == 0 && (u.currentSize < 16 || u.buf[0] != 0xE9 || u.buf[12] != 0x09 || u.buf[13])) {
+            Update.abort();
+            ota.msg = "failed: not an ESP32-S3 firmware file";
+        }
+        if (!ota.msg.startsWith("failed") && Update.write(u.buf, u.currentSize) != u.currentSize)
+            ota.msg = String("failed: ") + Update.errorString();
     } else if (u.status == UPLOAD_FILE_END) {
         ota.msg = Update.end(true) ? "done: restarting" : String("failed: ") + Update.errorString();
         logLine("update: %s", ota.msg.c_str());

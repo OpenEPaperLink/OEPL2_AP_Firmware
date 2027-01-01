@@ -128,7 +128,6 @@ static void sideTask(void *) {
 }
 
 void sideBegin() {
-    sideLock = xSemaphoreCreateMutex();
     side.channel = -1;
     server.begin();
     xTaskCreatePinnedToCore(sideTask, "side", 4096, NULL, 3, NULL, 0);

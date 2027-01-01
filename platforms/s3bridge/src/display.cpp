@@ -156,7 +156,8 @@ static void drawStatus() {
     } else {
         spr.setTextDatum(TL_DATUM);
         spr.setTextColor(C_MUTED, C_BG);
-        spr.drawString(lnk.connected ? "Coordinator linked; waiting for its details" : "Waiting for the coordinator",
+        spr.drawString(coord ? "No tags on this AP yet"
+                             : lnk.connected ? "Coordinator linked; waiting for its details" : "Waiting for the coordinator",
                        10, 100, 2);
         spr.drawString("Link: TCP " + String(LINK_PORT) + "   Display: TCP " + String(SIDE_PORT), 10, 118, 2);
     }
