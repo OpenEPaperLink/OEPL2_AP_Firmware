@@ -36,8 +36,14 @@ or uploaded there.
 **Going back** needs the OEPL1 firmware flashed by hand: over USB, or as an OEPL1 `.bin` on this firmware's web
 page (**This firmware, Install**). The OEPL1 data partition (LittleFS) is left as it was.
 
-If the new firmware doesn't start properly, it doesn't mark itself as working (after 30 s of running), and the
-bootloader goes back to the OEPL1 firmware by itself.
+**If the new firmware doesn't start properly**, it goes back to OEPL1 by itself: three crashes in a row before it
+has run for 30 s switch the boot partition back to the other app (the OEPL1 firmware it was installed from; a power
+cut doesn't count). The OEPL1 bootloader doesn't do this on its own: OEPL1's update marks the new image as valid at
+once.
+
+**Updates of this firmware** come from the coordinator: the AP's card offers a newer S3 firmware from the library
+("Update S3 to ..."); the coordinator uploads it (as **This firmware, Install** on the web page does). A restart of
+the S3 leaves the C6 running, so the radio's session goes on.
 
 ## Pins (yellow AP)
 

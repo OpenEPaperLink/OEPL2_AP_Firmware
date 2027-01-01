@@ -53,7 +53,12 @@ String c6ImageVersion() {
     return "?";
 }
 
-static void consoleBegin() { Serial2.begin(115200, SERIAL_8N1, C6_ROM_RX, C6_ROM_TX); }
+// 4 KB: the C6 prints 2-3 KB of boot log in its first 300 ms; with the default 256 bytes its "up" line got lost
+// and a C6 that ran OEPL2 already was written again
+static void consoleBegin() {
+    Serial2.setRxBufferSize(4096);
+    Serial2.begin(115200, SERIAL_8N1, C6_ROM_RX, C6_ROM_TX);
+}
 
 void c6Reset() {
     pinMode(C6_BOOT, OUTPUT);
