@@ -10,7 +10,7 @@ rm -rf dist && mkdir -p dist
 python3 - <<'PY'
 import hashlib, json, os, re
 files = []
-for t in ("c6", "h2"):
+for t in ("c6", "c6u", "h2"):
     b = "build-%s" % t
     app = open(os.path.join(b, "oepl2_ap.bin"), "rb").read()
     m = re.search(rb"OEPL2-AP/([a-z0-9]+)/([a-z0-9-]+)/([0-9a-f]{4})\0", app)
