@@ -1,8 +1,18 @@
 # OEPL2 on an ESP32-S3 + ESP32-C6 access point
 
 The OEPL1 access points with an ESP32-S3 and an ESP32-C6 radio can become OEPL2 access points. The C6 runs the
-OEPL2 AP firmware (`platforms/esp32`, build `c6u`); this folder is the firmware for the **S3**. The first board is
-the "yellow" AP (OEPL1 build `ESP32_S3_16_8_YELLOW_AP`: 16 MB flash, 8 MB PSRAM, a 320x172 LCD).
+OEPL2 AP firmware (`platforms/esp32`, build `c6u`); this folder is the firmware for the **S3**. The boards:
+
+| board | OEPL1 build | | on hardware |
+|---|---|---|---|
+| `yellow` | `ESP32_S3_16_8_YELLOW_AP` | the yellow AP: 320x172 LCD, RGB LED | tested |
+| `mini-v4` | `OpenEPaperLink_Mini_AP_v4` | [Mini AP v4](https://github.com/nlimper/Mini-AP-v4): 160x80 LCD, RGB LED | not yet |
+| `c6-nano` | `ESP32_S3_C6_NANO_AP` | C6 Nano AP: no display, a plain LED | not yet |
+
+All have 16 MB flash and 8 MB PSRAM, and the C6's link on its GPIO2/3 (the OEPL1 C6 firmware's default), so one C6
+build serves them all. Without a display the LED says what the AP does: a slow blink in setup, a fast blink while the
+radio is written, a double blink when that failed, steady (dim) when the coordinator is connected, a short flash
+every 3 s while it waits for one.
 
 What the S3 does:
 - **WiFi.** It uses the network the OEPL1 firmware had saved (the same NVS keys), so after the move it is back on
@@ -45,28 +55,31 @@ once.
 ("Update S3 to ..."); the coordinator uploads it (as **This firmware, Install** on the web page does). A restart of
 the S3 leaves the C6 running, so the radio's session goes on.
 
-## Pins (yellow AP)
+## Pins
 
-| | S3 pin | C6 pin |
-|---|---|---|
-| link UART (S3 UART1, 921600 baud) | TX 17, RX 18 | RX GPIO2, TX GPIO3 (C6 UART1) |
-| ROM and console UART (S3 UART2, 115200) | RX 19, TX 20 | TX GPIO16, RX GPIO17 (C6 UART0) |
-| C6 reset (EN) | 47 | |
-| C6 boot strap (GPIO9) | 21 | |
-| LCD (ST7789, 172x320) | MOSI 13, SCLK 12, CS 10, DC 11, RST 1, backlight 14 | |
-| RGB LED | 48 | |
-| panel orientation sense | 8 | |
+From each board's OEPL1 build (`ESP32_AP-Flasher/platformio.ini`), S3 pins:
+
+| | yellow | mini-v4 | c6-nano | C6 side |
+|---|---|---|---|---|
+| link UART (S3 UART1, 921600 baud) | TX 17, RX 18 | TX 17, RX 18 | TX 14, RX 13 | RX GPIO2, TX GPIO3 (UART1) |
+| ROM and console UART (S3 UART2, 115200) | RX 19, TX 20 | RX 15, TX 7 | RX 12, TX 11 | TX GPIO16, RX GPIO17 (UART0) |
+| C6 reset (EN), boot strap (GPIO9) | 47, 21 | 47, 21 | 47, 21 | |
+| LCD | ST7789 172x320 | ST7735 80x160 | none | |
+| LCD pins | MOSI 13, SCLK 12, CS 10, DC 11, RST 1, backlight 14 | the same; backlight inverted | | |
+| panel orientation sense | 8 | 8 | | |
+| LED | RGB 48 | RGB 48 | plain 38 | |
+| log | UART0 | the S3's USB | the S3's USB | |
 
 ## Building
 
 ```
 ../esp32/build.sh c6u          # the C6 image this firmware carries (ESP-IDF 6.1)
-pio run -e yellow              # PlatformIO, espressif32 6.11.0 (Arduino 2.0.17, as the OEPL1 firmware)
+pio run                        # every board; -e yellow for one. PlatformIO, espressif32 6.11.0 (Arduino 2.0.17, as OEPL1)
 ```
 
 The platform, board settings and partition table (`large_spiffs_16MB.csv`) are the OEPL1 firmware's, so that the
 OEPL1 update can install this firmware and the OEPL1 bootloader boots it. The result is
-`.pio/build/yellow/firmware.bin`; it carries the marker `OEPL2-BRIDGE/s3/<board>/<version>`, which the
+`.pio/build/<board>/firmware.bin`; it carries the marker `OEPL2-BRIDGE/s3/<board>/<version>`, which the
 coordinator's firmware library uses to recognise it.
 
 `lib/esp-serial-flasher` is Espressif's esp-serial-flasher 1.11.0 (Apache-2.0, its own `LICENSE`), as the OEPL1

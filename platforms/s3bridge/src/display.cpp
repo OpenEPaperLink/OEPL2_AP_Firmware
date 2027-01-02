@@ -1,18 +1,71 @@
 // SPDX-License-Identifier: GPL-3.0-or-later (with the additional permission in LICENSE-EXCEPTION.md)
 // Copyright (c) 2027 Jelmer Bruijn (jjwbruijn) and the OEPL2 contributors
 //
-// The 320x172 LCD: drawn into a sprite (in PSRAM) and pushed whole, when something changed and every few seconds.
-// What it shows comes from this firmware (WiFi, address, the C6, the link) and from the side channel (the AP's
-// name, channel and tags, as the coordinator sees them).
-#include <TFT_eSPI.h>
+// The LCD, where the board has one (HAS_TFT): drawn into a sprite (in PSRAM) and pushed whole, when something
+// changed and every few seconds. Two layouts: 320x172 (the yellow AP) and 160x80 (the Mini AP v4). What it shows
+// comes from this firmware (WiFi, address, the C6, the link) and from the side channel (the AP's name, channel and
+// tags, as the coordinator sees them). And the LED: an RGB one (RGB_LED) in colours, or a plain one (PLAIN_LED) in
+// blink patterns.
 #include <WiFi.h>
 
 #include "bridge.h"
 
+static volatile bool kick = true;
+
+void displayKick() { kick = true; }
+
+// what the LED says, from the state (the same on every board)
+enum { LS_SETUP, LS_FLASHING, LS_FAILED, LS_LINKED, LS_WAITING };
+static int ledState() {
+    if (c6.state == C6_FLASHING) return LS_FLASHING;
+    if (net.apActive && net.mode != NET_CONNECTED) return LS_SETUP;
+    if (c6.state == C6_FAILED) return LS_FAILED;
+    if (lnk.connected && c6.state == C6_RUNNING) return LS_LINKED;
+    return LS_WAITING;
+}
+
+void ledSet(uint8_t r, uint8_t g, uint8_t b) {
+#ifdef RGB_LED
+    neopixelWrite(RGB_LED, r, g, b);
+#elif defined(PLAIN_LED)
+    ledcWrite(2, r > g ? (r > b ? r : b) : (g > b ? g : b));  // (a plain LED: as bright as the brightest colour)
+#endif
+}
+
+// called every 100 ms. RGB: blue in setup, purple while the radio is written, red when it failed, green when
+// linked, amber otherwise. Plain: slow blink in setup, fast blink while writing, double blink when it failed, dim
+// steady when linked, a short flash every 3 s otherwise
+static void ledUpdate() {
+    int s = ledState();
+#ifdef RGB_LED
+    static const uint8_t rgb[][3] = {{0, 0, 30}, {20, 0, 20}, {40, 0, 0}, {0, 18, 0}, {24, 12, 0}};
+    ledSet(rgb[s][0], rgb[s][1], rgb[s][2]);
+#elif defined(PLAIN_LED)
+    uint32_t t = millis();
+    bool on = s == LS_SETUP ? t % 1000 < 500 : s == LS_FLASHING ? t % 200 < 100
+            : s == LS_FAILED ? (t % 1500 < 100 || (t % 1500 > 250 && t % 1500 < 350))
+            : s == LS_LINKED ? true : t % 3000 < 100;
+    ledcWrite(2, on ? (s == LS_LINKED ? 12 : 60) : 0);
+#endif
+}
+
+static void ledBegin() {
+#ifdef PLAIN_LED
+    ledcSetup(2, 5000, 8);
+    ledcAttachPin(PLAIN_LED, 2);
+#endif
+}
+
+#ifdef HAS_TFT
+#include <TFT_eSPI.h>
+
 static TFT_eSPI tft;
 static TFT_eSprite spr(&tft);
-static volatile bool kick = true;
 static bool haveSprite = false;
+// the panel in landscape
+#define DISP_W TFT_HEIGHT
+#define DISP_H TFT_WIDTH
+#define SMALL (DISP_W < 320)
 
 // the coordinator's colours (static/css/app.css), in RGB565
 #define C_BG 0x08C5      // #0d1a2e, the navigation bar
@@ -23,14 +76,6 @@ static bool haveSprite = false;
 #define C_OK 0x2CE8      // #2f9e44
 #define C_FAIR 0xE580    // #e0b000
 #define C_BAD 0xE186     // #e03131
-
-void displayKick() { kick = true; }
-
-void ledSet(uint8_t r, uint8_t g, uint8_t b) {
-#ifdef RGB_LED
-    neopixelWrite(RGB_LED, r, g, b);
-#endif
-}
 
 static uint16_t tagColour(const String &s) {
     if (s == "online") return C_OK;
@@ -172,6 +217,81 @@ static void drawStatus() {
     xSemaphoreGive(sideLock);
 }
 
+// ---- the 160x80 layout (Mini AP v4): the same things, fewer words
+static void headerSmall(const String &title, uint16_t dot) {
+    spr.fillRect(0, 0, 160, 16, C_PANEL);
+    spr.setTextDatum(ML_DATUM);
+    spr.setTextColor(C_INK, C_PANEL);
+    String t = title.length() > 16 ? title.substring(0, 16) : title;
+    spr.drawString(t, 4, 8, 2);
+    spr.fillCircle(152, 8, 4, dot);
+}
+
+static void drawSetupSmall() {
+    headerSmall("Setup", C_BLUE);
+    spr.setTextDatum(TL_DATUM);
+    spr.setTextColor(C_MUTED, C_BG);
+    spr.drawString("Join this WiFi:", 4, 20, 1);
+    spr.setTextColor(TFT_WHITE, C_BG);
+    spr.drawString(net.apName, 4, 30, 2);
+    spr.setTextColor(C_MUTED, C_BG);
+    spr.drawString("then open:", 4, 50, 1);
+    spr.setTextColor(TFT_WHITE, C_BG);
+    spr.drawString(WiFi.softAPIP().toString(), 4, 60, 2);
+}
+
+static void drawFlashingSmall() {
+    headerSmall("Radio", 0x801F);
+    spr.setTextDatum(TL_DATUM);
+    spr.setTextColor(TFT_WHITE, C_BG);
+    spr.drawString("Writing OEPL2 AP " + c6ImageVersion(), 4, 22, 1);
+    spr.drawRoundRect(4, 36, 152, 14, 4, C_INK);
+    int w = 148 * c6.flashPercent / 100;
+    if (w > 0) spr.fillRoundRect(6, 38, w, 10, 3, C_BLUE);
+    spr.setTextDatum(MC_DATUM);
+    spr.drawString(String(c6.flashPercent) + "%", 80, 43, 1);
+    spr.setTextDatum(TL_DATUM);
+    spr.setTextColor(C_MUTED, C_BG);
+    spr.drawString("Keep the power on", 4, 60, 1);
+}
+
+static void drawStatusSmall() {
+    xSemaphoreTake(sideLock, portMAX_DELAY);
+    bool coord = side.connected && millis() - side.lastMs < 90000;
+    uint16_t dot = c6.state == C6_FAILED ? C_BAD : c6.state != C6_RUNNING || !lnk.connected ? C_FAIR
+                 : side.status.length() && side.status != "online" ? C_FAIR : C_OK;
+    headerSmall(side.name.length() ? side.name : String("OEPL2 AP"), dot);
+    spr.setTextDatum(TL_DATUM);
+    if (net.mode == NET_CONNECTED) {
+        bars(2, 18, net.rssi);
+        spr.setTextColor(C_INK, C_BG);
+        String ss = net.ssid.length() > 20 ? net.ssid.substring(0, 20) : net.ssid;
+        spr.drawString(ss, 22, 20, 1);
+        spr.drawString(net.ip, 22, 30, 1);
+    } else {
+        spr.setTextColor(C_FAIR, C_BG);
+        spr.drawString("WiFi: joining...", 4, 22, 1);
+    }
+    int ch = side.channel > 0 ? side.channel : c6.channel;
+    spr.setTextColor(C_MUTED, C_BG);
+    spr.drawString("CH", 4, 44, 1);
+    spr.drawString("TAGS", 60, 44, 1);
+    spr.setTextColor(TFT_WHITE, C_BG);
+    spr.drawString(ch > 0 ? String(ch) : String("-"), 20, 40, 2);
+    if (coord) {
+        spr.drawString(String(side.tagsOnline), 88, 40, 2);
+        spr.setTextColor(C_MUTED, C_BG);
+        spr.drawString("/" + String(side.tagsTotal), 88 + spr.textWidth(String(side.tagsOnline), 2) + 2, 44, 1);
+    } else {
+        spr.drawString("-", 88, 40, 2);
+    }
+    spr.setTextColor(C_MUTED, C_BG);
+    String f = !lnk.connected ? String("no coordinator") : c6.state != C6_RUNNING ? String("radio starting")
+             : "C6 " + (c6.version.length() ? c6.version : String("?")) + "  S3 " BRIDGE_VERSION_STR;
+    spr.drawString(f, 4, 66, 1);
+    xSemaphoreGive(sideLock);
+}
+
 static void displayTask(void *) {
     uint32_t last = 0;
     for (;;) {
@@ -180,18 +300,20 @@ static void displayTask(void *) {
             last = millis();
             if (haveSprite) {
                 spr.fillSprite(C_BG);
-                if (c6.state == C6_FLASHING) drawFlashing();
-                else if (net.apActive && net.mode != NET_CONNECTED) drawSetup();
-                else drawStatus();
+                int s = ledState();
+                if (SMALL) {
+                    if (s == LS_FLASHING) drawFlashingSmall();
+                    else if (s == LS_SETUP) drawSetupSmall();
+                    else drawStatusSmall();
+                } else {
+                    if (s == LS_FLASHING) drawFlashing();
+                    else if (s == LS_SETUP) drawSetup();
+                    else drawStatus();
+                }
                 spr.pushSprite(0, 0);
             }
-            // the LED: blue in setup, purple while the radio is written, green when linked, amber otherwise
-            if (c6.state == C6_FLASHING) ledSet(20, 0, 20);
-            else if (net.apActive && net.mode != NET_CONNECTED) ledSet(0, 0, 30);
-            else if (c6.state == C6_FAILED) ledSet(40, 0, 0);
-            else if (lnk.connected && c6.state == C6_RUNNING) ledSet(0, 18, 0);
-            else ledSet(24, 12, 0);
         }
+        ledUpdate();
         vTaskDelay(100);
     }
 }
@@ -207,9 +329,28 @@ void displayBegin() {
     tft.fillScreen(C_BG);
     ledcSetup(1, 5000, 8);
     ledcAttachPin(TFT_BACKLIGHT, 1);
+#ifdef TFT_BACKLIGHT_INVERTED  // (the Mini AP v4's 160x80 panel: low is bright, as OEPL1 drives it)
+    GPIO.func_out_sel_cfg[TFT_BACKLIGHT].inv_sel = 1;
+#endif
     ledcWrite(1, 160);
     spr.setColorDepth(16);
-    haveSprite = spr.createSprite(320, 172) != nullptr;
+    haveSprite = spr.createSprite(DISP_W, DISP_H) != nullptr;
     if (!haveSprite) logLine("display: no memory for the sprite");
+    ledBegin();
     xTaskCreatePinnedToCore(displayTask, "display", 6144, NULL, 2, NULL, 0);
 }
+
+#else  // no display: only the LED
+
+static void displayTask(void *) {
+    for (;;) {
+        ledUpdate();
+        vTaskDelay(100);
+    }
+}
+
+void displayBegin() {
+    ledBegin();
+    xTaskCreatePinnedToCore(displayTask, "display", 3072, NULL, 2, NULL, 0);
+}
+#endif
