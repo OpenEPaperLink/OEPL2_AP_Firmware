@@ -2,6 +2,16 @@
 
 The AP firmware's versions (`AP_FW_VERSION` in `core/ap.h`). Each release's notes are its section here.
 
+## 0313
+
+- **Two more OEPL1 access points can move to OEPL2:** the [Mini AP v4](https://github.com/nlimper/Mini-AP-v4)
+  (OEPL1 `OpenEPaperLink_Mini_AP_v4`) and the C6 Nano AP (`ESP32_S3_C6_NANO_AP`), besides the yellow AP. The S3
+  firmware (`oepl2-bridge-s3-<board>-0004.bin`, boards `yellow`, `mini-v4`, `c6-nano`) has their pins and screens: a
+  160x80 layout for the Mini AP v4; none on the Nano, whose LED blinks the state instead (see
+  `platforms/s3bridge/README.md`). Their C6 runs the same `c6u` build. Tested on hardware: the yellow AP and the C6
+  Nano AP (moved from OEPL1 by a coordinator); the Mini AP v4 is built, not yet tried on a board.
+- The radio firmware itself is unchanged since 0312 (only its version).
+
 ## 0312
 
 - **Release** (OEPL2_Protocol spec/12, RELEASE 36 / EV_RELEASED B5): the coordinator that holds an AP's link key can
