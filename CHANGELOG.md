@@ -2,6 +2,15 @@
 
 The AP firmware's versions (`AP_FW_VERSION` in `core/ap.h`). Each release's notes are its section here.
 
+## 0312
+
+- **Release** (OEPL2_Protocol spec/12, RELEASE 36 / EV_RELEASED B5): the coordinator that holds an AP's link key can
+  let the AP go. The AP erases its key and name, checks that they are gone, confirms, and restarts claimable: another
+  coordinator can claim it in the next 10 minutes, over USB or the network. Moving an AP between coordinators no
+  longer needs a USB link or a reflash (the ZB-GW03 had no other way). Coordinator 2.10.0 or later offers it when an
+  AP is removed.
+- ESP32: settings without a key now erase the stored one (it stayed in NVS and came back at the next start).
+
 ## 0311
 
 - **Fixed: tags losing their key on an AP with a small tag table** (EFR32MG21: 16). When the table was full, the AP

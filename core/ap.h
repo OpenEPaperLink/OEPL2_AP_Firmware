@@ -9,8 +9,8 @@
 
 #include "hal.h"
 
-#define AP_FW_VERSION 0x0311
-#define AP_FW_VERSION_STR "0311"  // keep in step: part of the firmware marker below
+#define AP_FW_VERSION 0x0312
+#define AP_FW_VERSION_STR "0312"  // keep in step: part of the firmware marker below
 // Marker found in the image by the AP (before accepting an update) and by the coordinator (to list firmware files)
 #define AP_MARKER "OEPL2-AP/" AP_CHIP_NAME "/" AP_LINK_DESC "/" AP_FW_VERSION_STR
 #define OEPL2_PAN 0x4F32
@@ -32,6 +32,7 @@ enum {
     M_STATS = 0x30,      // -> E_STATS
     M_TX_POWER = 0x34,   // dBm (int8): the radio's TX power (fw 0308; also set by M_SESSION) -> E_TXPOWER
     M_SCAN = 0x35,       // mask(4) msPerChannel(2) slice gap(2): measure channels (fw 030D, scan.c) -> E_SCAN
+    M_RELEASE = 0x36,    // "OEPL2-RELEASE": erase the link key, then restart claimable (fw 0312, link.c) -> E_RELEASED
     E_AP_READY = 0xA0, E_JOIN = 0xA1, E_CHECKIN = 0xA2, E_BLOCK = 0xA3, E_HEARD = 0xA4, E_IMG_MISSING = 0xA5,
     E_NEED_SESSION = 0xA6, E_PONG = 0xA7, E_LOG = 0xA8, E_AUTHFAIL = 0xA9, E_DISCOVER = 0xAA, E_ASSOC = 0xAB,
     E_OEPL1 = 0xAC,  // OEPL1 tag heard (listen only): mac[8] type rssi lqi channel payload...
@@ -41,6 +42,7 @@ enum {
     E_STATS = 0xB0,       // counters, see engine.c
     E_TXPOWER = 0xB3,     // dBm (int8) the radio applied (after M_SESSION and M_TX_POWER)
     E_SCAN = 0xB4,        // one measured channel, see scan.c report()
+    E_RELEASED = 0xB5,    // status: 0 the key is erased (the AP restarts now), 1 refused (wrong body), 2 not stored
 };
 
 extern uint8_t g_apMac[8];  // our 802.15.4 address, over-the-air byte order

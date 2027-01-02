@@ -250,6 +250,8 @@ static bool claimCommit(const Chan *c) {
     return true;
 }
 
+static bool releaseHandle(const uint8_t *m, size_t n);  // (below)
+
 static void handleFrame(Chan *c, uint8_t *p, size_t n) {
     switch (p[0]) {
         case L_HELLO: {
@@ -321,10 +323,43 @@ static void handleFrame(Chan *c, uint8_t *p, size_t n) {
                 HAL_LOGI(TAG, "coordinator session on %s", c->port->name);
             }
             if (msg[0] == M_SESSION) otaSessionUp();  // a new image on trial has proven it reaches the coordinator
-            if (!otaHandle(msg, mlen, c->port->usb)) engineHandle(msg, mlen);
+            if (!releaseHandle(msg, mlen) && !otaHandle(msg, mlen, c->port->usb)) engineHandle(msg, mlen);
             break;
         }
     }
+}
+
+// Release (spec/12 "Release"): the coordinator that holds this AP's key lets the AP go, so that another one can claim
+// it. It arrives only in a session, so only the key's holder can send it. The key and the name are erased, E_RELEASED
+// says so, then the AP restarts: that also forgets every tag key it held, and opens the claim window of a fresh start
+// (CLAIM_WINDOW_S). The body guards against a stray record: anything else is refused and changes nothing.
+static const char kRelease[] = "OEPL2-RELEASE";
+
+static bool releaseHandle(const uint8_t *m, size_t n) {
+    if (m[0] != M_RELEASE) return false;
+    uint8_t st = 1;
+    if (n == sizeof(kRelease) && !memcmp(m + 1, kRelease, sizeof(kRelease) - 1)) {
+        ApCfg old = cfg;
+        cfg.hasPsk = false;
+        memset(cfg.psk, 0, sizeof(cfg.psk));
+        memset(cfg.name, 0, sizeof(cfg.name));
+        ApCfg chk;
+        if (halCfgSave(&cfg) && (halCfgLoad(&chk), !chk.hasPsk)) {  // read back: the key must really be gone
+            st = 0;
+        } else {
+            cfg = old;  // not stored: keep the key, or the next restart would bring it back anyway
+            st = 2;
+        }
+    }
+    linkSend(E_RELEASED, &st, 1, NULL, 0);
+    if (st) {
+        HAL_LOGW(TAG, "release refused (%u)", st);
+        return true;
+    }
+    HAL_LOGW(TAG, "released: the link key is erased, restarting (claimable for %d s)", CLAIM_WINDOW_S);
+    vTaskDelay(pdMS_TO_TICKS(500));  // E_RELEASED on its way out
+    halRestart();
+    return true;
 }
 
 static void rxBytes(Chan *c, const uint8_t *d, size_t n) {

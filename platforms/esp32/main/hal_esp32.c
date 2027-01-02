@@ -42,7 +42,12 @@ bool halCfgSave(const ApCfg *c) {
     nvs_erase_key(h, "ssid");  // leftovers of the Wi-Fi experiment
     nvs_erase_key(h, "pass");
     bool ok = nvs_set_str(h, "name", c->name) == ESP_OK;
-    if (c->hasPsk) ok = nvs_set_blob(h, "psk", c->psk, 16) == ESP_OK && ok;
+    if (c->hasPsk) {
+        ok = nvs_set_blob(h, "psk", c->psk, 16) == ESP_OK && ok;
+    } else {  // no key (a release, spec/12): it must be gone, or halCfgLoad() finds the old one at the next start
+        esp_err_t e = nvs_erase_key(h, "psk");
+        ok = (e == ESP_OK || e == ESP_ERR_NVS_NOT_FOUND) && ok;
+    }
     ok = nvs_commit(h) == ESP_OK && ok;
     nvs_close(h);
     return ok;
